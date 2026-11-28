@@ -1,0 +1,98 @@
+// Central server configuration. Values come from environment variables (see .env.example).
+const env = process.env
+
+export const config = {
+  env: env.NODE_ENV || 'development',
+  isProd: env.NODE_ENV === 'production',
+  port: Number(env.PORT) || 4000,
+  clientUrl: env.CLIENT_URL || 'http://localhost:5173',
+  databaseUrl: env.DATABASE_URL || 'file:data/vestra.db',
+  databaseAuthToken: env.DATABASE_AUTH_TOKEN,
+  jwtSecret: env.JWT_SECRET,
+  jwtExpiresDays: 7,
+  // "live" uses Razorpay (INR) and Stripe (USD). "mock" simulates payment — local development only.
+  paymentsMode: env.PAYMENTS_MODE || 'mock',
+  pendingOrderMinutes: Number(env.PENDING_ORDER_MINUTES) || 30, // unpaid orders release their stock after this
+  uploadDir: env.UPLOAD_DIR || 'uploads',
+  maxUploadMb: 5,
+  serveClient: env.SERVE_CLIENT === 'true', // serve client/dist from this server (single-server deploy)
+  clientDist: env.CLIENT_DIST || '../client/dist',
+
+  razorpay: {
+    keyId: env.RAZORPAY_KEY_ID,
+    keySecret: env.RAZORPAY_KEY_SECRET,
+    webhookSecret: env.RAZORPAY_WEBHOOK_SECRET,
+  },
+  stripe: {
+    secretKey: env.STRIPE_SECRET_KEY,
+    webhookSecret: env.STRIPE_WEBHOOK_SECRET,
+  },
+  mail: {
+    from: env.MAIL_FROM || 'VESTRA <orders@vestra.example>',
+    replyTo: env.MAIL_REPLY_TO,
+    smtp: env.SMTP_HOST
+      ? { host: env.SMTP_HOST, port: Number(env.SMTP_PORT) || 587, secure: env.SMTP_SECURE === 'true', auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } }
+      : null,
+    resendKey: env.RESEND_API_KEY,
+  },
+}
+
+// Seller details printed on GST invoices. Replace with your registered business details.
+export const business = {
+  name: env.BUSINESS_NAME || 'VESTRA',
+  legalName: env.BUSINESS_LEGAL_NAME || 'Vestra Retail Private Limited',
+  gstin: env.BUSINESS_GSTIN || '27ABCDE1234F1Z5',
+  address: env.BUSINESS_ADDRESS || '2nd Floor, 14 Linking Road, Bandra West, Mumbai 400050',
+  state: env.BUSINESS_STATE || 'Maharashtra', // decides CGST+SGST (same state) vs IGST (other state)
+  email: env.BUSINESS_EMAIL || 'support@vestra.example',
+  phone: env.BUSINESS_PHONE || '+91 98765 43210',
+  lutNumber: env.BUSINESS_LUT || '', // Letter of Undertaking for zero-rated exports (USD orders)
+}
+
+// GST settings for invoices. ⚠️ Rates change — confirm with your CA before going live.
+// Apparel & footwear: 5% when the per-piece price is ≤ ₹2,500, otherwise 18% (GST rates from 22 Sep 2025).
+export const gst = {
+  textileThreshold: 2500_00, // paise
+  textileLow: 5,
+  textileHigh: 18,
+  otherRates: { Bags: 18, Watches: 18, Eyewear: 18, 'Caps & Hats': 5 },
+  serviceRate: 18, // shipping & COD charges
+  hsnBySubcategory: {
+    'T-Shirts': '6109', 'Hoodies & Sweats': '6110', Shirts: '6205', 'Tops & Shirts': '6206', Jeans: '6203', Bottoms: '6204',
+    Jackets: '6201', 'Coats & Jackets': '6202', Dresses: '6204', Knitwear: '6110', Sneakers: '6404', Heels: '6403',
+    Bags: '4202', Watches: '9102', Eyewear: '9004', 'Caps & Hats': '6505',
+  },
+  defaultHsn: '6211',
+  shippingSac: '996812',
+}
+
+export const gatewayFor = (currency) => {
+  if (config.paymentsMode !== 'live') return 'mock'
+  return currency === 'INR' ? 'razorpay' : 'stripe'
+}
+
+if (config.paymentsMode === 'live') {
+  const missing = [
+    !config.razorpay.keyId && 'RAZORPAY_KEY_ID',
+    !config.razorpay.keySecret && 'RAZORPAY_KEY_SECRET',
+    !config.stripe.secretKey && 'STRIPE_SECRET_KEY',
+  ].filter(Boolean)
+  if (missing.length) throw new Error(`PAYMENTS_MODE=live but missing: ${missing.join(', ')}`)
+  if (!config.razorpay.webhookSecret || !config.stripe.webhookSecret) console.warn('[config] Webhook secrets not set — payments still work, but webhooks will be rejected')
+}
+if (config.isProd && config.paymentsMode !== 'live') throw new Error('Production requires PAYMENTS_MODE=live (mock payments are for development only)')
+
+if (!config.jwtSecret || config.jwtSecret.length < 32) {
+  if (config.isProd) throw new Error('JWT_SECRET must be set (32+ chars) in production')
+  console.warn('[config] JWT_SECRET missing or short — run `npm run setup` to generate a .env')
+  config.jwtSecret = config.jwtSecret || 'dev-only-insecure-secret-change-me-please-0000'
+}
+
+// Store rules — the server is the source of truth for totals.
+// Amounts are in MINOR units (paise / cents). Keep client/src/config/site.js in sync for display.
+export const currencyRules = {
+  INR: { freeShippingThreshold: 1999_00, shippingFee: 99_00, expressFee: 199_00, codFee: 49_00, codMaxTotal: 10000_00, taxRate: 0, taxIncluded: true },
+  USD: { freeShippingThreshold: 75_00, shippingFee: 8_00, expressFee: 18_00, codFee: 0, codMaxTotal: 0, taxRate: 0.08, taxIncluded: false },
+}
+
+export const ORDER_STATUSES = ['pending_payment', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned', 'refunded']

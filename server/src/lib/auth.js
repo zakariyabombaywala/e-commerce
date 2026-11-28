@@ -1,0 +1,41 @@
+import jwt from 'jsonwebtoken'
+import { eq } from 'drizzle-orm'
+import { config } from '../config.js'
+import { db } from '../db/index.js'
+import { users } from '../db/schema.js'
+import { forbidden, unauthorized } from './http.js'
+
+export const COOKIE = 'vestra_session'
+
+// Session = signed JWT in an httpOnly cookie (not readable by JavaScript → safe from XSS token theft).
+export function setSession(res, user) {
+  const token = jwt.sign({ sub: user.id, role: user.role }, config.jwtSecret, { expiresIn: `${config.jwtExpiresDays}d` })
+  res.cookie(COOKIE, token, {
+    httpOnly: true,
+    secure: config.isProd,
+    sameSite: 'lax',
+    maxAge: config.jwtExpiresDays * 86400000,
+    path: '/',
+  })
+}
+
+export const clearSession = (res) => res.clearCookie(COOKIE, { path: '/' })
+
+export const publicUser = (u) => u && { id: u.id, name: u.name, email: u.email, phone: u.phone || '', dob: u.dob || '', role: u.role, marketingOptIn: u.marketingOptIn }
+
+// Attaches req.user if a valid session cookie is present. Never fails the request.
+export async function loadUser(req, _res, next) {
+  const token = req.cookies?.[COOKIE]
+  if (token) {
+    try {
+      const { sub } = jwt.verify(token, config.jwtSecret)
+      req.user = await db.query.users.findFirst({ where: eq(users.id, sub) })
+    } catch {
+      /* expired or tampered token → treat as signed out */
+    }
+  }
+  next()
+}
+
+export const requireAuth = (req, _res, next) => (req.user ? next() : next(unauthorized()))
+export const requireAdmin = (req, _res, next) => (!req.user ? next(unauthorized()) : req.user.role !== 'admin' ? next(forbidden()) : next())
