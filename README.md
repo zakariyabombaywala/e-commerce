@@ -27,6 +27,26 @@ Logins for local testing are in `server/.env` (`ADMIN_*` opens **/admin**, `DEMO
 
 ---
 
+## Free public demo (Render)
+
+`render.yaml` deploys the whole app (storefront + admin + API) as **one free web service** with `DEMO_MODE=true`:
+- demo data is re-seeded on every start and **every 3 hours** (`DEMO_RESET_HOURS`)
+- **"Try as Admin / Try as Customer"** buttons on `/login` (no passwords shared)
+- the shared demo accounts can't be edited or deleted; image uploads are off (paste image URLs instead)
+- a banner tells visitors it's a demo; payments are simulated, or use **Razorpay test mode** if you add test keys
+
+**Deploy:**
+1. Sign in at render.com with GitHub.
+2. **New → Blueprint** → choose this repository → **Apply**.
+3. Optional: when asked for `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`, paste your **test** keys (or leave them blank for simulated payments).
+4. The first build takes ~3–5 minutes. Your demo URL looks like `https://vestra-store.onrender.com`.
+
+Free-plan notes: the service sleeps after ~15 minutes without visitors, and the next visit takes ~30–60 s to wake it.
+To keep it awake for client reviews, ping `https://YOUR-URL/api/health` every 10 minutes with a free monitor (UptimeRobot, cron-job.org).
+Every `git push` to `main` redeploys automatically.
+
+---
+
 ## Phase 3 — Payments, emails, invoices, go-live ✅
 
 ### How payments work

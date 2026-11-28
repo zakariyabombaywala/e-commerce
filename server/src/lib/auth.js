@@ -39,3 +39,11 @@ export async function loadUser(req, _res, next) {
 
 export const requireAuth = (req, _res, next) => (req.user ? next() : next(unauthorized()))
 export const requireAdmin = (req, _res, next) => (!req.user ? next(unauthorized()) : req.user.role !== 'admin' ? next(forbidden()) : next())
+
+// Public demo: the two seeded accounts are shared by every visitor, so nobody may change
+// their password/email or delete them.
+export const isDemoAccount = (user) =>
+  config.demo && !!user && [process.env.ADMIN_EMAIL || 'admin@vestra.local', process.env.DEMO_CUSTOMER_EMAIL || 'customer@vestra.local'].includes(user.email)
+
+export const blockInDemo = (message = 'This action is disabled in the public demo.') => (req, _res, next) =>
+  config.demo && (isDemoAccount(req.user) || req.baseUrl.includes('/admin')) ? next(forbidden(message)) : next()

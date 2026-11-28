@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs'
 import { and, asc, desc, eq, ne } from 'drizzle-orm'
 import { db } from '../db/index.js'
 import { addresses, users } from '../db/schema.js'
-import { clearSession, publicUser, requireAuth } from '../lib/auth.js'
+import { blockInDemo, clearSession, publicUser, requireAuth } from '../lib/auth.js'
 import { badRequest, conflict, notFound, validate, zEmail, zPassword } from '../lib/http.js'
 
 const r = Router()
@@ -12,6 +12,7 @@ r.use(requireAuth)
 
 r.patch(
   '/profile',
+  blockInDemo('The shared demo accounts can’t be edited — register your own account to try this.'),
   validate(
     z.object({
       name: z.string().trim().min(2).max(80),
@@ -31,14 +32,14 @@ r.patch(
   },
 )
 
-r.post('/password', validate(z.object({ currentPassword: z.string().min(1), newPassword: zPassword })), async (req, res) => {
+r.post('/password', blockInDemo('Password changes are disabled for the shared demo accounts.'), validate(z.object({ currentPassword: z.string().min(1), newPassword: zPassword })), async (req, res) => {
   if (!(await bcrypt.compare(req.body.currentPassword, req.user.passwordHash))) throw badRequest('Current password is incorrect', { currentPassword: 'Incorrect password' })
   await db.update(users).set({ passwordHash: await bcrypt.hash(req.body.newPassword, 12) }).where(eq(users.id, req.user.id))
   res.json({ ok: true })
 })
 
 // Deletes the account. Orders are kept (tax law) but unlinked from the user.
-r.post('/delete', validate(z.object({ password: z.string().min(1) })), async (req, res) => {
+r.post('/delete', blockInDemo('The shared demo accounts cannot be deleted.'), validate(z.object({ password: z.string().min(1) })), async (req, res) => {
   if (req.user.role === 'admin') throw badRequest('Admin accounts cannot be deleted here')
   if (!(await bcrypt.compare(req.body.password, req.user.passwordHash))) throw badRequest('Password is incorrect', { password: 'Incorrect password' })
   await db.delete(users).where(eq(users.id, req.user.id))

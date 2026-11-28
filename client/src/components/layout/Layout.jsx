@@ -5,6 +5,7 @@ import { Footer } from './Footer'
 import { CartDrawer, CookieBanner, SearchOverlay, Toaster } from './Overlays'
 import { usePrefs } from '../../store'
 import { initAnalytics, trackPage } from '../../lib/analytics'
+import { DemoBanner } from './DemoBanner'
 
 // Analytics only after consent; one page_view per route change
 function useAnalytics() {
@@ -26,6 +27,7 @@ export function Layout() {
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:rounded-full focus:bg-ink focus:px-4 focus:py-2 focus:text-white">
         Skip to content
       </a>
+      <DemoBanner />
       <AnnouncementBar />
       <Header />
       <main id="main" className="flex-1">
@@ -47,6 +49,7 @@ export function CheckoutLayout() {
   useAnalytics()
   return (
     <div className="flex min-h-dvh flex-col bg-paper">
+      <DemoBanner checkout />
       <Outlet />
       <Toaster />
       <ScrollRestoration />

@@ -4,7 +4,7 @@ import cors from 'cors'
 import cookieParser from 'cookie-parser'
 import morgan from 'morgan'
 import { rateLimit } from 'express-rate-limit'
-import { config } from './config.js'
+import { config, gatewayStatus } from './config.js'
 import { loadUser } from './lib/auth.js'
 import { HttpError } from './lib/http.js'
 import { renderPage, robots, sitemap } from './lib/seo.js'
@@ -59,7 +59,7 @@ const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeader
 const payLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many payment attempts. Please wait a minute.' } })
 
 app.use('/api', apiLimiter, loadUser)
-app.get('/api/health', (_req, res) => res.json({ ok: true, env: config.env, payments: config.paymentsMode }))
+app.get('/api/health', (_req, res) => res.json({ ok: true, env: config.env, demo: config.demo, payments: gatewayStatus() }))
 app.use('/api/auth', authLimiter, authRoutes)
 app.use('/api', catalogRoutes)
 app.use('/api/orders', orderRoutes)

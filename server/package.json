@@ -10,7 +10,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env src/db/migrate.js",
     "db:seed": "node --env-file-if-exists=.env src/db/seed.js",
-    "setup": "node src/setup.js && npm run db:migrate && npm run db:seed"
+    "setup": "node src/setup.js && npm run db:migrate && npm run db:seed",
+    "start:demo": "node --env-file-if-exists=.env src/db/migrate.js && node --env-file-if-exists=.env src/db/seed.js && node --env-file-if-exists=.env src/index.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
@@ -31,5 +32,8 @@
   },
   "devDependencies": {
     "drizzle-kit": "^0.31.11"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

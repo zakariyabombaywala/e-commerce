@@ -6,7 +6,7 @@ import { orders } from '../db/schema.js'
 import { badRequest, conflict, forbidden, notFound, validate, zEmail } from '../lib/http.js'
 import { loadOrder } from '../lib/orders.js'
 import { createStripeSession, markPaid, notePayment, razorpay, stripe } from '../lib/payments.js'
-import { business, config, gatewayFor } from '../config.js'
+import { allowMockPayments, business, config, gatewayFor } from '../config.js'
 
 const r = Router()
 
@@ -53,7 +53,8 @@ r.post('/:id/start', withEmail, async (req, res) => {
       currency: 'INR',
       name: business.name,
       description: `Order #${row.id}`,
-      prefill: { name: order.address?.name, email: row.email, contact: row.phone },
+      // Razorpay expects digits only (e.g. +919876543210) — spaces/dashes make it ask again
+      prefill: { name: order.address?.name, email: row.email, contact: row.phone.replace(/[^\d+]/g, '') },
       method: row.paymentMethod, // pre-selects UPI / card / netbanking / wallet in the Razorpay modal
     })
   }
@@ -111,8 +112,9 @@ r.post('/:id/stripe/confirm', validate(z.object({ email: zEmail.optional(), sess
 
 // Development only: simulate a successful payment
 r.post('/:id/mock-confirm', withEmail, async (req, res) => {
-  if (config.paymentsMode !== 'mock') throw forbidden('Mock payments are disabled')
   const row = await payableOrder(req)
+  // Only for currencies with no real gateway configured, and never in production
+  if (!allowMockPayments || gatewayFor(row.currency) !== 'mock') throw forbidden('Mock payments are disabled')
   if (row.status !== 'pending_payment') throw conflict('This order is not awaiting payment')
   await markPaid(row.id, { gateway: 'mock', paymentRef: `mock_${Date.now()}`, note: 'Payment received (test mode)' })
   res.json(await loadOrder(row.id))

@@ -7,9 +7,16 @@ import { products as seedProducts, categories as seedCategories, reviews as seed
 import { config } from '../config.js'
 import { computeTotals } from '../lib/pricing.js'
 
-if (config.isProd) {
+if (config.isProd && !config.demo) {
   console.error('Refusing to seed in production.')
   process.exit(1)
+}
+// Public demo: logins happen through the one-click demo buttons, so random passwords are fine
+if (config.demo) {
+  process.env.ADMIN_EMAIL ||= 'admin@vestra.local'
+  process.env.DEMO_CUSTOMER_EMAIL ||= 'customer@vestra.local'
+  process.env.ADMIN_PASSWORD ||= crypto.randomUUID()
+  process.env.DEMO_CUSTOMER_PASSWORD ||= crypto.randomUUID()
 }
 const { ADMIN_EMAIL, ADMIN_PASSWORD, DEMO_CUSTOMER_EMAIL, DEMO_CUSTOMER_PASSWORD } = process.env
 if (!ADMIN_PASSWORD || !DEMO_CUSTOMER_PASSWORD) {
@@ -177,5 +184,5 @@ await db.insert(s.messages).values([
 ])
 
 console.log(`✓ Seeded ${productRows.length} products, ${customers.length} customers and demo orders.`)
-console.log(`  Admin login → ${ADMIN_EMAIL} (password in server/.env)`)
+console.log(config.demo ? '  Demo mode: use the "Try as Admin / Customer" buttons on /login' : `  Admin login → ${ADMIN_EMAIL} (password in server/.env)`)
 client.close()

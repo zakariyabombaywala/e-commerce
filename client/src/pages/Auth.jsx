@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
-import { Eye, EyeOff, MailCheck } from 'lucide-react'
+import { Eye, EyeOff, FlaskConical, MailCheck, Shield, UserRound } from 'lucide-react'
 import { Button, Field } from '../components/ui'
 import { site } from '../config/site'
 import { usePageTitle } from '../hooks/useAsync'
-import { useAuth, useUI } from '../store'
+import { useAuth, useSiteInfo, useUI } from '../store'
 import { forgotPassword, resetPassword } from '../services/api'
 import { unsplash } from '../lib/utils'
 
@@ -47,6 +47,45 @@ function PasswordField({ label = 'Password', error, minLength = 8, ...props }) {
 const FormError = ({ error }) =>
   error && !Object.keys(error.fields || {}).length ? <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-danger">{error.message}</p> : null
 
+// Public demo only: one-click access to the shared demo accounts
+function DemoLogins({ onError }) {
+  const demo = useSiteInfo((s) => s.demo)
+  const demoLogin = useAuth((s) => s.demoLogin)
+  const toast = useUI((s) => s.toast)
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(null)
+  if (!demo) return null
+
+  const go = async (role) => {
+    setBusy(role)
+    try {
+      await demoLogin(role)
+      toast(role === 'admin' ? 'Signed in as the demo admin' : 'Signed in as the demo customer')
+      navigate(role === 'admin' ? '/admin' : '/account', { replace: true })
+    } catch (err) {
+      onError(err)
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="mb-8 rounded-2xl border border-dashed border-accent/40 bg-accent-soft/60 p-5">
+      <p className="flex items-center gap-2 text-sm font-semibold">
+        <FlaskConical size={16} className="text-accent" /> Exploring the demo?
+      </p>
+      <p className="mt-1 text-xs text-ink-soft">Jump straight in — no sign-up needed. Demo data resets regularly.</p>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        <Button type="button" onClick={() => go('admin')} loading={busy === 'admin'} disabled={!!busy}>
+          <Shield size={15} /> Try as Admin
+        </Button>
+        <Button type="button" variant="outline" onClick={() => go('customer')} loading={busy === 'customer'} disabled={!!busy}>
+          <UserRound size={15} /> Try as Customer
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function Login() {
   usePageTitle('Sign in')
   const login = useAuth((s) => s.login)
@@ -73,6 +112,7 @@ export function Login() {
 
   return (
     <AuthShell title="Welcome back" subtitle="Sign in to track orders, save addresses and check out faster.">
+      <DemoLogins onError={setError} />
       <form onSubmit={submit} className="space-y-4">
         <FormError error={error} />
         <Field label="Email" name="email" type="email" required autoComplete="email" error={error?.fields?.email} />

@@ -8,6 +8,7 @@ import { and, asc, count, desc, eq, inArray, like, ne, notInArray, or, sql } fro
 import { db } from '../../db/index.js'
 import { categories, coupons, orderItems, productImages, products, reviews, variants } from '../../db/schema.js'
 import { hydrateProducts } from '../../lib/serialize.js'
+import { blockInDemo } from '../../lib/auth.js'
 import { badRequest, conflict, notFound, validate } from '../../lib/http.js'
 import { toMinor } from '../../lib/pricing.js'
 import { config } from '../../config.js'
@@ -28,7 +29,8 @@ const upload = multer({
   fileFilter: (_req, file, cb) => cb(ALLOWED[file.mimetype] ? null : badRequest('Only JPG, PNG, WebP or AVIF images are allowed'), !!ALLOWED[file.mimetype]),
 })
 
-r.post('/uploads', upload.array('images', 10), (req, res) => {
+// Uploads are off in the public demo (anyone can sign in as admin); paste image URLs instead
+r.post('/uploads', blockInDemo('Image uploads are disabled in the public demo — paste an image URL instead.'), upload.array('images', 10), (req, res) => {
   res.status(201).json({ urls: (req.files || []).map((f) => `/uploads/${f.filename}`) })
 })
 

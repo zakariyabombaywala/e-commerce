@@ -4,8 +4,12 @@ const env = process.env
 export const config = {
   env: env.NODE_ENV || 'development',
   isProd: env.NODE_ENV === 'production',
+  // Public portfolio demo: re-seeds on start, one-click demo logins, simulated payments allowed,
+  // and visitors can't lock the demo accounts. Never enable this for a real store.
+  demo: env.DEMO_MODE === 'true',
   port: Number(env.PORT) || 4000,
-  clientUrl: env.CLIENT_URL || 'http://localhost:5173',
+  // Render / Railway expose the public URL automatically
+  clientUrl: env.CLIENT_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN && `https://${env.RAILWAY_PUBLIC_DOMAIN}`) || 'http://localhost:5173',
   databaseUrl: env.DATABASE_URL || 'file:data/vestra.db',
   databaseAuthToken: env.DATABASE_AUTH_TOKEN,
   jwtSecret: env.JWT_SECRET,
@@ -66,21 +70,33 @@ export const gst = {
   shippingSac: '996812',
 }
 
+// Each gateway switches on independently once its keys are set, so you can connect Razorpay
+// before Stripe (or vice versa). In development a gateway without keys falls back to mock payments.
+const hasRazorpay = !!(config.razorpay.keyId && config.razorpay.keySecret)
+const hasStripe = !!config.stripe.secretKey
+// Simulated payments: always in development; in production only for the public demo
+export const allowMockPayments = !config.isProd || config.demo
+export const gatewayStatus = () => ({ INR: gatewayFor('INR'), USD: gatewayFor('USD') })
+
 export const gatewayFor = (currency) => {
   if (config.paymentsMode !== 'live') return 'mock'
-  return currency === 'INR' ? 'razorpay' : 'stripe'
+  if (currency === 'INR' && hasRazorpay) return 'razorpay'
+  if (currency === 'USD' && hasStripe) return 'stripe'
+  if (!allowMockPayments) throw new Error(`No payment gateway configured for ${currency}`)
+  return 'mock'
 }
 
 if (config.paymentsMode === 'live') {
-  const missing = [
-    !config.razorpay.keyId && 'RAZORPAY_KEY_ID',
-    !config.razorpay.keySecret && 'RAZORPAY_KEY_SECRET',
-    !config.stripe.secretKey && 'STRIPE_SECRET_KEY',
-  ].filter(Boolean)
-  if (missing.length) throw new Error(`PAYMENTS_MODE=live but missing: ${missing.join(', ')}`)
-  if (!config.razorpay.webhookSecret || !config.stripe.webhookSecret) console.warn('[config] Webhook secrets not set — payments still work, but webhooks will be rejected')
+  if (config.razorpay.keyId && !config.razorpay.keySecret) throw new Error('RAZORPAY_KEY_SECRET is missing')
+  if (config.isProd && !config.demo && (!hasRazorpay || !hasStripe)) throw new Error('Production needs both RAZORPAY_KEY_ID/SECRET and STRIPE_SECRET_KEY')
+  const mode = (key) => (key?.includes('_live_') ? 'LIVE' : 'test')
+  console.log(
+    `[payments] INR → ${hasRazorpay ? `Razorpay (${mode(config.razorpay.keyId)} keys)` : 'mock'} · USD → ${hasStripe ? `Stripe (${mode(config.stripe.secretKey)} keys)` : 'mock'}`,
+  )
+  if (hasRazorpay && !config.razorpay.webhookSecret) console.warn('[payments] RAZORPAY_WEBHOOK_SECRET not set — checkout works, Razorpay webhooks will be rejected')
+  if (hasStripe && !config.stripe.webhookSecret) console.warn('[payments] STRIPE_WEBHOOK_SECRET not set — Stripe webhooks will be rejected')
 }
-if (config.isProd && config.paymentsMode !== 'live') throw new Error('Production requires PAYMENTS_MODE=live (mock payments are for development only)')
+if (config.isProd && !config.demo && config.paymentsMode !== 'live') throw new Error('Production requires PAYMENTS_MODE=live (mock payments are for development only)')
 
 if (!config.jwtSecret || config.jwtSecret.length < 32) {
   if (config.isProd) throw new Error('JWT_SECRET must be set (32+ chars) in production')

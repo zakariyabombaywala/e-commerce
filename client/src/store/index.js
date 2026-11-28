@@ -112,6 +112,11 @@ export const useAuth = create((set) => ({
     return user
   },
   setUser: (user) => set({ user }),
+  demoLogin: async (role) => {
+    const { user } = await api.demoLogin(role)
+    set({ user })
+    return user
+  },
   logout: async () => {
     await api.authLogout().catch(() => {})
     set({ user: null })
@@ -145,5 +150,19 @@ export const useUI = create((set, get) => ({
     const id = ++toastId
     set({ toasts: [...get().toasts, { id, message, type }] })
     setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), 3500)
+  },
+}))
+
+// Server info (demo mode, which gateways are live) — loaded once at startup
+export const useSiteInfo = create((set) => ({
+  demo: false,
+  payments: null,
+  load: async () => {
+    try {
+      const info = await api.api.get('/health')
+      set({ demo: !!info.demo, payments: info.payments })
+    } catch {
+      /* offline — keep defaults */
+    }
   },
 }))

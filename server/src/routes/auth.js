@@ -41,6 +41,16 @@ r.post('/logout', (_req, res) => {
 
 r.get('/me', (req, res) => res.json({ user: publicUser(req.user) || null }))
 
+// Public demo only: one-click sign-in as the demo admin or demo customer
+r.post('/demo', validate(z.object({ role: z.enum(['admin', 'customer']) })), async (req, res) => {
+  if (!config.demo) throw unauthorized('Demo logins are disabled')
+  const email = req.body.role === 'admin' ? process.env.ADMIN_EMAIL || 'admin@vestra.local' : process.env.DEMO_CUSTOMER_EMAIL || 'customer@vestra.local'
+  const user = await db.query.users.findFirst({ where: eq(users.email, email) })
+  if (!user) throw unauthorized('Demo account not found — the demo is restarting, try again in a minute')
+  setSession(res, user)
+  res.json({ user: publicUser(user) })
+})
+
 r.post('/forgot-password', validate(z.object({ email: zEmail })), async (req, res) => {
   const user = await db.query.users.findFirst({ where: eq(users.email, req.body.email) })
   if (user) {
