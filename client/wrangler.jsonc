@@ -1,0 +1,19 @@
+// Cloudflare Workers deploy config for the storefront (Root directory: client).
+// Build command: npm run build   ·   Deploy command: npx wrangler deploy
+// Set in the dashboard → Settings → Variables and secrets:
+//   API_ORIGIN   = https://your-api.onrender.com   (Text)
+//   PROXY_SECRET = same value as on Render          (Secret)
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "e-commerce", // must match the Worker's name in the Cloudflare dashboard
+  "main": "worker/index.js",
+  "compatibility_date": "2025-11-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+  },
+  // Keep the variables you set in the dashboard when a new version is deployed
+  "keep_vars": true,
+  "observability": { "enabled": true },
+}
