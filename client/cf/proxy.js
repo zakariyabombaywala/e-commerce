@@ -5,7 +5,7 @@
 //   PROXY_SECRET = same value as PROXY_SECRET on Render (lets the API trust the visitor IP below)
 export async function proxy({ request, env }) {
   const origin = (env.API_ORIGIN || '').replace(/\/$/, '')
-  if (!origin) return Response.json({ error: 'API_ORIGIN is not configured in Cloudflare Pages settings' }, { status: 500 })
+  if (!origin) return Response.json({ error: 'API_ORIGIN is not configured (client/wrangler.jsonc vars, or Cloudflare settings)' }, { status: 500 })
 
   const url = new URL(request.url)
   const headers = new Headers(request.headers)

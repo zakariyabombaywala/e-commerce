@@ -1,7 +1,7 @@
 // Cloudflare Workers deploy config for the storefront (Root directory: client).
 // Build command: npm run build   ·   Deploy command: npx wrangler deploy
 // Set in the dashboard → Settings → Variables and secrets:
-//   API_ORIGIN   = https://your-api.onrender.com   (Text)
+//   API_ORIGIN   = set in "vars" below (or Text variable in the dashboard)
 //   PROXY_SECRET = same value as on Render          (Secret)
 {
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
@@ -13,7 +13,11 @@
     "binding": "ASSETS",
     "run_worker_first": true,
   },
-  // Keep the variables you set in the dashboard when a new version is deployed
+  // Where the Express API runs (Render). Not a secret, so it lives here and is applied on every deploy.
+  "vars": {
+    "API_ORIGIN": "https://vestra-api-d4mh.onrender.com",
+  },
+  // Keep anything else set in the dashboard (e.g. the PROXY_SECRET secret) when a new version is deployed
   "keep_vars": true,
   "observability": { "enabled": true },
 }
