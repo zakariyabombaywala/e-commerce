@@ -62,83 +62,18 @@ Visitors only ever open the **Cloudflare** address. Cloudflare forwards `/api/*`
 3. **Apply**. When it's live, open `https://YOUR-API.onrender.com/api/health`. It should say `"db":"connected"`. The first start loads the demo data automatically.
 
 ### Step 3 — Cloudflare (storefront)
-Cloudflare's dashboard may create a **Worker** instead of a Pages project. Both work:
-- **Worker** ( + ): Root directory  · Build command  · Deploy command 
-╭─────────────────────────────────╮
-│ Did you mean "wrangler deploy"? │
-╰─────────────────────────────────╯
+Cloudflare's dashboard may create a **Worker** instead of a Pages project. Both work.
 
-wrangler
-
-COMMANDS
-  wrangler docs [search..]        📚 Open Wrangler's command documentation in your browser
-  wrangler complete [shell]       ⌨️ Generate and handle shell completions
-
-  wrangler email                  Manage Cloudflare Email services [open beta]
-
-ACCOUNT
-  wrangler auth                   🔐 Manage authentication
-  wrangler login                  🔓 Login to Cloudflare
-  wrangler logout                 🚪 Logout from Cloudflare
-  wrangler whoami                 🕵️ Retrieve your user information
-
-COMPUTE & AI
-  wrangler agent-memory           🧠 Manage Agent Memory namespaces [private beta]
-  wrangler ai                     🤖 Manage AI models
-  wrangler ai-search              🔍 Manage AI Search instances [open beta]
-  wrangler browser                🌐 Manage Browser Run sessions [open beta]
-  wrangler containers             📦 Manage Containers
-  wrangler delete [name]          🗑️ Delete a Worker from Cloudflare
-  wrangler deploy [path]          🆙 Deploy a Worker to Cloudflare
-  wrangler deployments            🚢 List and view the current and past deployments for your Worker
-  wrangler dev [script]           👂 Start a local server for developing your Worker
-  wrangler dispatch-namespace     🏗️ Manage dispatch namespaces
-  wrangler flagship               🚩 Manage Flagship apps and feature flags [open beta]
-  wrangler init [name]            📥 Initialize a basic Worker
-  wrangler pages                  ⚡️ Configure Cloudflare Pages
-  wrangler preview [script]       👀 Create a Preview deployment of the current Worker [open beta]
-  wrangler queues                 📬 Manage Workers Queues
-  wrangler rollback [version-id]  🔙 Rollback a deployment for a Worker
-  wrangler secret                 🤫 Generate a secret that can be referenced in a Worker
-  wrangler setup                  🪄 Setup a project to work on Cloudflare
-  wrangler tail [worker]          🦚 Start a log tailing session for a Worker
-  wrangler triggers               🎯 Updates the triggers of your current deployment [experimental]
-  wrangler types [path]           📝 Generate types from your Worker configuration
-  wrangler versions               🫧 List, view, upload and deploy Versions of your Worker to Cloudflare
-  wrangler vpc                    🌐 Manage VPC [open beta]
-  wrangler workflows              🔁 Manage Workflows
-
-STORAGE & DATABASES
-  wrangler artifacts              🧱 Manage Artifacts namespaces and repos [open beta]
-  wrangler basin                  🏞️ Manage Basin products
-  wrangler d1                     🗄️ Manage Workers D1 databases
-  wrangler hyperdrive             🚀 Manage Hyperdrive databases
-  wrangler k2                     ⛰️ Manage K2 streams [open beta]
-  wrangler kv                     🗂️ Manage Workers KV Namespaces
-  wrangler r2                     📦 Manage R2 buckets & objects
-  wrangler secrets-store          🔐 Manage the Secrets Store [open beta]
-  wrangler vectorize              🧮 Manage Vectorize indexes
-
-NETWORKING & SECURITY
-  wrangler cert                   🪪 Manage client mTLS certificates and CA certificate chains used for secured connections [open beta]
-  wrangler mtls-certificate       🪪 Manage certificates used for mTLS connections
-  wrangler tunnel                 🚇 Manage Cloudflare Tunnels [experimental]
-  wrangler turnstile              🛡️ Manage Turnstile widgets [alpha]
-
-GLOBAL FLAGS
-  -c, --config          Path to Wrangler configuration file  [string]
-      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]
-  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]
-      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]
-  -h, --help            Show help  [boolean]
-      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]
-      --profile         Use a specific auth profile  [string]
-  -v, --version         Show version number  [boolean]
-
-Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose. Then **Settings → Variables and secrets**:  (Text) and  (Secret). Custom domain: **Settings → Domains & Routes → Add → Custom domain**. The Worker name must match  in  ().
-- **Pages** (): steps below.
+#### Worker (what the dashboard creates by default)
+Uses `client/wrangler.jsonc` + `client/worker/index.js`.
+1. **Workers & Pages → Create → Import a repository** → choose this repo.
+2. Settings: **Root directory** `client` · **Build command** `npm run build` · **Deploy command** `npx wrangler deploy`.
+   The Worker's name must match `name` in `client/wrangler.jsonc` (`e-commerce`).
+3. **Settings → Variables and secrets**: add `API_ORIGIN` (Text) = `https://YOUR-API.onrender.com` and `PROXY_SECRET` (Secret) = the same text as on Render.
+4. Custom domain: **Settings → Domains & Routes → Add → Custom domain**.
 
 #### Pages
+Uses `client/functions/`.
 1. dash.cloudflare.com → **Workers & Pages → Create → Pages → Connect to Git** → choose this repo.
 2. Build settings: **Framework preset** *None* · **Root directory** `client` · **Build command** `npm run build` · **Output directory** `dist`.
 3. **Environment variables**: `API_ORIGIN` = `https://YOUR-API.onrender.com`, `PROXY_SECRET` = the same text as on Render, `NODE_VERSION` = `24`.
