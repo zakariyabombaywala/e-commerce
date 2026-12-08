@@ -10,15 +10,18 @@ export const config = {
   port: Number(env.PORT) || 4000,
   // Render / Railway expose the public URL automatically
   clientUrl: env.CLIENT_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN && `https://${env.RAILWAY_PUBLIC_DOMAIN}`) || 'http://localhost:5173',
-  databaseUrl: env.DATABASE_URL || 'file:data/vestra.db',
-  databaseAuthToken: env.DATABASE_AUTH_TOKEN,
+  // MongoDB Atlas connection string. Leave blank in development to use a local MongoDB automatically.
+  mongoUri: env.MONGODB_URI,
+  mongoDb: env.MONGODB_DB || 'vestra',
+  // Shared secret the Cloudflare Pages proxy sends, so the API can trust its X-Client-IP header
+  proxySecret: env.PROXY_SECRET,
+  demoResetHours: Number(env.DEMO_RESET_HOURS) || 3,
   jwtSecret: env.JWT_SECRET,
   jwtExpiresDays: 7,
   // "live" uses Razorpay (INR) and Stripe (USD). "mock" simulates payment — local development only.
   paymentsMode: env.PAYMENTS_MODE || 'mock',
   pendingOrderMinutes: Number(env.PENDING_ORDER_MINUTES) || 30, // unpaid orders release their stock after this
-  uploadDir: env.UPLOAD_DIR || 'uploads',
-  maxUploadMb: 5,
+  maxUploadMb: 5, // product images are stored in MongoDB (GridFS), so they survive free-hosting restarts
   serveClient: env.SERVE_CLIENT === 'true', // serve client/dist from this server (single-server deploy)
   clientDist: env.CLIENT_DIST || '../client/dist',
 

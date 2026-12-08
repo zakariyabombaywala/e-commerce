@@ -28,5 +28,8 @@ export const validate = (schema, source = 'body') => (req, _res, next) => {
   next()
 }
 
+// User text used inside a MongoDB regex must be escaped (prevents regex injection / ReDoS)
+export const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 export const zEmail = z.string().trim().toLowerCase().email('Enter a valid email')
 export const zPassword = z.string().min(8, 'At least 8 characters').max(128).regex(/[a-zA-Z]/, 'Include a letter').regex(/\d/, 'Include a number')

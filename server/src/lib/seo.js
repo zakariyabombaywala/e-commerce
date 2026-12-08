@@ -4,9 +4,7 @@
 //    so Google and social networks (WhatsApp, Instagram, X) see real product info without running JS.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { and, asc, eq } from 'drizzle-orm'
-import { db } from '../db/index.js'
-import { categories, productImages, products } from '../db/schema.js'
+import { Category, Product } from '../db/models.js'
 import { business, config } from '../config.js'
 
 const esc = (s = '') => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -17,8 +15,8 @@ const indexHtml = () => (template ??= readFileSync(join(config.clientDist, 'inde
 
 export async function sitemap(_req, res) {
   const [prods, cats] = await Promise.all([
-    db.select({ slug: products.slug, updatedAt: products.updatedAt }).from(products).where(eq(products.isActive, true)),
-    db.select({ slug: categories.slug }).from(categories),
+    Product.find({ isActive: true }, { slug: 1, updatedAt: 1 }).lean(),
+    Category.find({}, { slug: 1 }).lean(),
   ])
   const pages = ['/', '/shop', '/about', '/contact', '/faq', '/size-guide', '/shipping-policy', '/refund-policy', '/privacy-policy', '/terms']
   const url = (loc, lastmod, priority) => `<url><loc>${origin()}${loc}</loc>${lastmod ? `<lastmod>${new Date(lastmod).toISOString().slice(0, 10)}</lastmod>` : ''}<priority>${priority}</priority></url>`
@@ -41,12 +39,12 @@ export async function renderPage(req, res) {
 
   const m = req.path.match(/^\/product\/([a-z0-9-]+)\/?$/)
   if (m) {
-    const p = await db.query.products.findFirst({ where: and(eq(products.slug, m[1]), eq(products.isActive, true)) })
+    const p = await Product.findOne({ slug: m[1], isActive: true }).lean()
     if (p) {
-      const [img] = await db.select().from(productImages).where(eq(productImages.productId, p.id)).orderBy(asc(productImages.sortOrder)).limit(1)
+      const img = p.images[0]
       meta.title = `${p.name} | ${business.name}`
       meta.description = p.description.slice(0, 160)
-      meta.image = img?.url?.startsWith('/') ? origin() + img.url : img?.url
+      meta.image = img?.startsWith('/') ? origin() + img : img
       meta.type = 'product'
       meta.jsonLd = {
         '@context': 'https://schema.org',

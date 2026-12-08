@@ -1,33 +1,29 @@
-// Shapes DB rows into the JSON the storefront expects (major currency units, nested images/variants).
-import { inArray, asc } from 'drizzle-orm'
-import { db } from '../db/index.js'
-import { productImages, variants, categories } from '../db/schema.js'
+// Shapes MongoDB documents into the JSON the storefront expects
+// (string ids, major currency units, colours/sizes derived from variants).
+import { Category } from '../db/models.js'
 import { toMajor } from './pricing.js'
 
 const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL']
 export const sizeRank = (x) => (SIZE_ORDER.includes(x) ? SIZE_ORDER.indexOf(x) : /\d/.test(x) ? 100 + parseFloat(x.replace(/[^\d.]/g, '')) : 1000)
 
-// Loads images, variants and category slugs for many products in 3 queries (no N+1).
+const str = (id) => (id == null ? null : String(id))
+
+// rows: lean product documents. Category may be populated or just an id.
 export async function hydrateProducts(rows, { admin = false } = {}) {
   if (!rows.length) return []
-  const ids = rows.map((r) => r.id)
-  const [imgs, vars, cats] = await Promise.all([
-    db.select().from(productImages).where(inArray(productImages.productId, ids)).orderBy(asc(productImages.sortOrder)),
-    db.select().from(variants).where(inArray(variants.productId, ids)).orderBy(asc(variants.sortOrder)),
-    db.select().from(categories),
-  ])
-  const catById = Object.fromEntries(cats.map((c) => [c.id, c]))
+  const needCats = rows.some((p) => !p.category?.slug)
+  const cats = needCats ? Object.fromEntries((await Category.find().lean()).map((c) => [String(c._id), c])) : {}
   return rows.map((p) => {
-    const pv = vars.filter((v) => v.productId === p.id)
+    const cat = p.category?.slug ? p.category : cats[String(p.category)]
+    const pv = p.variants || []
     const colors = [...new Map(pv.map((v) => [v.color, { name: v.color, hex: v.colorHex }])).values()]
     const sizes = [...new Set(pv.map((v) => v.size))].sort((a, b) => sizeRank(a) - sizeRank(b))
-    const stock = pv.reduce((n, v) => n + v.stock, 0)
     const out = {
-      id: p.id,
+      id: str(p._id),
       slug: p.slug,
       name: p.name,
-      category: catById[p.categoryId]?.slug,
-      categoryName: catById[p.categoryId]?.name,
+      category: cat?.slug,
+      categoryName: cat?.name,
       subcategory: p.subcategory,
       description: p.description,
       details: p.details || [],
@@ -37,27 +33,26 @@ export async function hydrateProducts(rows, { admin = false } = {}) {
       tags: p.tags || [],
       rating: p.rating,
       reviewCount: p.reviewCount,
-      images: imgs.filter((i) => i.productId === p.id).map((i) => i.url),
+      images: p.images || [],
       colors,
       sizes,
-      variants: pv.map((v) => ({ id: v.id, size: v.size, color: v.color, stock: v.stock, ...(admin && { sku: v.sku, colorHex: v.colorHex }) })),
-      stock,
+      variants: pv.map((v) => ({ id: str(v._id), size: v.size, color: v.color, stock: v.stock, ...(admin && { sku: v.sku, colorHex: v.colorHex }) })),
+      stock: pv.reduce((n, v) => n + v.stock, 0),
       createdAt: p.createdAt,
     }
     if (admin) {
       out.isActive = p.isActive
       out.hsn = p.hsn || ''
-      out.categoryId = p.categoryId
-      out.imageRows = imgs.filter((i) => i.productId === p.id)
+      out.categoryId = str(cat?._id || p.category)
     }
     return out
   })
 }
 
-export function serializeOrder(o, items = [], events = []) {
-  const m = (v) => toMajor(v)
+export function serializeOrder(o) {
+  const m = toMajor
   return {
-    id: o.id,
+    id: o._id,
     status: o.status,
     paymentMethod: o.paymentMethod,
     paymentStatus: o.paymentStatus,
@@ -73,7 +68,25 @@ export function serializeOrder(o, items = [], events = []) {
     courier: o.courier,
     awb: o.awb,
     createdAt: o.createdAt,
-    items: items.map((i) => ({ id: i.id, productId: i.productId, slug: i.slug, name: i.name, image: i.image, size: i.size, color: i.color, qty: i.qty, unitPrice: m(i.unitPrice) })),
-    events: events.map((e) => ({ status: e.status, note: e.note, at: e.createdAt })),
+    items: (o.items || []).map((i) => ({
+      id: str(i._id),
+      productId: str(i.productId),
+      slug: i.slug,
+      name: i.name,
+      image: i.image,
+      size: i.size,
+      color: i.color,
+      qty: i.qty,
+      unitPrice: m(i.unitPrice),
+    })),
+    events: (o.events || []).map((e) => ({ status: e.status, note: e.note, at: e.at })),
   }
+}
+
+export const serializeAddress = (a) => ({ ...a, id: str(a._id), _id: undefined })
+
+// Generic: Mongo document → JSON with a string `id` (and no _id / __v)
+export const withId = (d) => {
+  const { _id, __v, ...rest } = d
+  return { ...rest, id: str(_id) }
 }

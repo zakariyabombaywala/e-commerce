@@ -5,12 +5,14 @@ Fashion store for India (₹ INR via **Razorpay**: UPI, cards, netbanking, walle
 | Part | Stack |
 |---|---|
 | `client/` | React 19 (Vite), Tailwind CSS v4, React Router 7, Zustand |
-| `server/` | Node 24, Express 5, Drizzle ORM, SQLite/libSQL, Zod, JWT (httpOnly cookie), bcrypt, Stripe SDK, Nodemailer, PDFKit |
+| `server/` | Node 24, Express 5, **MongoDB + Mongoose**, Zod, JWT (httpOnly cookie), bcrypt, Stripe SDK, Nodemailer, PDFKit |
+
+A **MERN** stack: MongoDB, Express, React, Node.
 
 ## Run it locally
 
 ```bash
-# 1) API — first time only: creates server/.env (random secrets + admin login), database and demo data
+# 1) API — first time only: creates server/.env (random secrets + admin login) and loads demo data
 cd server
 npm install
 npm run setup
@@ -22,28 +24,52 @@ npm install
 npm run dev          # http://localhost:5173
 ```
 
+No MongoDB installation needed: when `MONGODB_URI` is empty, the API starts a private local MongoDB on port 27117 and keeps its data in `~/.vestra/mongo` (your user folder). The first run downloads the MongoDB server (once, about 800 MB). To use Atlas locally instead, put your connection string in `MONGODB_URI`.
+
 Logins for local testing are in `server/.env` (`ADMIN_*` opens **/admin**, `DEMO_CUSTOMER_*` has past orders).
 `npm run db:seed` resets the demo data. With `PAYMENTS_MODE=mock` (default) payments are simulated.
 
 ---
 
-## Free public demo (Render)
+## Free deploy: Cloudflare Pages + Render + MongoDB Atlas
 
-`render.yaml` deploys the whole app (storefront + admin + API) as **one free web service** with `DEMO_MODE=true`:
-- demo data is re-seeded on every start and **every 3 hours** (`DEMO_RESET_HOURS`)
-- **"Try as Admin / Try as Customer"** buttons on `/login` (no passwords shared)
-- the shared demo accounts can't be edited or deleted; image uploads are off (paste image URLs instead)
-- a banner tells visitors it's a demo; payments are simulated, or use **Razorpay test mode** if you add test keys
+| Piece | Free service | What it runs |
+|---|---|---|
+| Storefront + admin UI | **Cloudflare Pages** | `client/` (static React build + small proxy functions) |
+| API | **Render** (free web service) | `server/` (Express) |
+| Database + product images | **MongoDB Atlas** (free M0, 512 MB) | data persists across restarts |
 
-**Deploy:**
-1. Sign in at render.com with GitHub.
-2. **New → Blueprint** → choose this repository → **Apply**.
-3. Optional: when asked for `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`, paste your **test** keys (or leave them blank for simulated payments).
-4. The first build takes ~3–5 minutes. Your demo URL looks like `https://vestra-store.onrender.com`.
+Visitors only ever open the **Cloudflare** address. Cloudflare forwards `/api/*`, `/uploads/*`, `/sitemap.xml` and `/robots.txt` to Render (`client/functions/`), so the login cookie is first-party and there's no CORS. Product pages get real titles, images and Google Product data injected at the edge.
 
-Free-plan notes: the service sleeps after ~15 minutes without visitors, and the next visit takes ~30–60 s to wake it.
-To keep it awake for client reviews, ping `https://YOUR-URL/api/health` every 10 minutes with a free monitor (UptimeRobot, cron-job.org).
-Every `git push` to `main` redeploys automatically.
+**Demo mode** (`DEMO_MODE=true`, set in `render.yaml`):
+- "Try as Admin / Try as Customer" buttons on `/login`, with no passwords shared
+- demo data restores itself every 3 hours (`DEMO_RESET_HOURS`); the shared demo accounts can't be edited and uploads are off
+- a banner explains it's a demo; payments are simulated, or Razorpay **test mode** if you add test keys
+
+### Step 1 — MongoDB Atlas (database)
+1. Sign up at mongodb.com/atlas → create a **free M0** cluster (any region near your Render region).
+2. **Database Access** → add a user with a strong password (role: *Read and write to any database*).
+3. **Network Access** → *Add IP address* → `0.0.0.0/0`. Render's free plan has no fixed IP; access is still protected by the user/password.
+4. **Connect → Drivers** → copy the `mongodb+srv://…` string and put your password in it.
+
+### Step 2 — Render (API)
+1. render.com → sign in with GitHub → **New → Blueprint** → choose this repo → it reads `render.yaml`.
+2. Fill in the values it asks for:
+   - `MONGODB_URI`: the Atlas string from step 1
+   - `PROXY_SECRET`: any long random text (also used in step 3)
+   - `CLIENT_URL`: leave as `https://vestra.pages.dev` for now and update it after step 3
+   - `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`: optional **test** keys
+3. **Apply**. When it's live, open `https://YOUR-API.onrender.com/api/health`. It should say `"db":"connected"`. The first start loads the demo data automatically.
+
+### Step 3 — Cloudflare Pages (storefront)
+1. dash.cloudflare.com → **Workers & Pages → Create → Pages → Connect to Git** → choose this repo.
+2. Build settings: **Framework preset** *None* · **Root directory** `client` · **Build command** `npm run build` · **Output directory** `dist`.
+3. **Environment variables**: `API_ORIGIN` = `https://YOUR-API.onrender.com`, `PROXY_SECRET` = the same text as on Render, `NODE_VERSION` = `24`.
+4. **Save and Deploy** → your demo URL is `https://<project>.pages.dev`.
+5. Back on Render, set `CLIENT_URL` to that exact URL (it's used in emails, Stripe redirects and the sitemap) and save.
+
+**Free-plan notes:** Render sleeps after ~15 minutes without visitors. Pages load instantly from Cloudflare, but the first product/API request then takes ~30–60 s while the API wakes. To keep it awake while clients review your proposal, ping `https://YOUR-API.onrender.com/api/health` every 10 minutes with a free monitor (UptimeRobot, cron-job.org).
+Every `git push` to `main` redeploys both automatically.
 
 ---
 
@@ -102,17 +128,13 @@ Fill in `BUSINESS_*` (legal name, GSTIN, address, **state**, LUT number for expo
 Update `client/src/config/site.js` (name, contact, grievance officer) and have a lawyer review the legal pages.
 
 ### 3. Database
-SQLite works well on a single server with a persistent disk. To use a managed database instead:
-- **Turso** (same code): `DATABASE_URL=libsql://your-db.turso.io` + `DATABASE_AUTH_TOKEN`
-- **PostgreSQL**: port `server/src/db/schema.js` to `drizzle-orm/pg-core` (the routes don't change)
-
-Run `npm run db:migrate` on deploy (the Docker image does this automatically). **Never run `db:seed` in production** (it refuses to).
+MongoDB Atlas: set `MONGODB_URI`. Indexes are created automatically on start; no migrations needed. For a real store, upgrade from the free M0 cluster to one with automatic backups. **Never run `db:seed` in production** (it refuses to unless `DEMO_MODE=true`).
 
 ### 4. Deploy (one server hosts the API + storefront)
 ```bash
 docker build -t vestra .
 docker run -p 4000:4000 --env-file server/.env.production \
-  -v vestra-data:/app/server/data -v vestra-uploads:/app/server/uploads vestra
+  vestra                                    # server/.env.production must include MONGODB_URI
 ```
 Works on Railway, Render, Fly.io, DigitalOcean, AWS Lightsail or any VPS. Put it behind HTTPS (the platform's TLS, Caddy or Nginx) and set:
 ```
@@ -130,7 +152,7 @@ Production refuses to start with mock payments or a missing `JWT_SECRET`.
 - [ ] Email delivery: SPF/DKIM set up for your sending domain
 - [ ] Legal pages reviewed; grievance officer details filled in
 - [ ] Real product photos uploaded (the demo uses Unsplash)
-- [ ] Backups for `server/data` + `server/uploads` (or a managed DB + Cloudinary/S3)
+- [ ] Database backups (Atlas paid tiers include them; images are stored in the database too)
 - [ ] Google Search Console: submit `/sitemap.xml`
 
 ## Ideas for later

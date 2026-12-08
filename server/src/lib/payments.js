@@ -6,13 +6,10 @@
 //  3. Every state change is idempotent — gateways retry webhooks, users double-click.
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import Stripe from 'stripe'
-import { and, eq, lt } from 'drizzle-orm'
 import { config } from '../config.js'
-import { db } from '../db/index.js'
-import { orderEvents, orders } from '../db/schema.js'
+import { Order } from '../db/models.js'
 import { HttpError } from './http.js'
-import { loadOrder, restock, takeStock } from './orders.js'
-import { orderItems } from '../db/schema.js'
+import { event, loadOrder, restock, takeStock } from './orders.js'
 import { sendOrderEmail } from './emails.js'
 
 /* ───────────── helpers ───────────── */
@@ -44,7 +41,7 @@ export const razorpay = {
   createOrder: (order) =>
     rzp('/orders', {
       method: 'POST',
-      body: { amount: order.total, currency: 'INR', receipt: order.id, notes: { orderId: order.id } },
+      body: { amount: order.total, currency: 'INR', receipt: order._id ?? order.id, notes: { orderId: order._id ?? order.id } },
     }),
   getOrder: (id) => rzp(`/orders/${id}`),
   getOrderPayments: (id) => rzp(`/orders/${id}/payments`),
@@ -92,41 +89,39 @@ export async function createStripeSession(order) {
 
 /* ───────────── Order state changes ───────────── */
 
-// Marks an order paid exactly once. Safe to call from verify, confirm AND webhooks.
+// Marks an order paid exactly once. Safe to call from verify, confirm AND webhooks:
+// the conditional update means only the first caller changes anything.
 export async function markPaid(orderId, { gateway, paymentRef, note }) {
-  let changed = false
-  await db.transaction(async (tx) => {
-    const o = await tx.query.orders.findFirst({ where: eq(orders.id, orderId) })
-    if (!o || o.paymentStatus === 'paid' || o.paymentStatus === 'refunded') return
-    let warn = ''
-    if (o.status === 'cancelled') {
-      // Payment arrived after the order expired: try to re-reserve the stock
-      const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, o.id))
-      for (const i of items) {
-        if (i.variantId && !(await takeStock(tx, i.variantId, i.qty))) warn = ' ⚠️ Paid after expiry and some items are out of stock — refund or restock needed.'
-      }
+  const before = await Order.findOneAndUpdate(
+    { _id: orderId, paymentStatus: { $nin: ['paid', 'refunded'] } },
+    { status: 'confirmed', paymentStatus: 'paid', gateway, paymentRef, paidAt: new Date() },
+    { returnDocument: 'before' },
+  ).lean()
+  if (!before) return false
+
+  let warn = ''
+  if (before.status === 'cancelled') {
+    // Payment arrived after the order expired: try to re-reserve the stock
+    for (const i of before.items) {
+      if (i.variantId && !(await takeStock(i.productId, i.variantId, i.qty))) warn = ' ⚠️ Paid after expiry and some items are out of stock — refund or restock needed.'
     }
-    await tx.update(orders).set({ status: 'confirmed', paymentStatus: 'paid', gateway, paymentRef, paidAt: new Date() }).where(eq(orders.id, o.id))
-    await tx.insert(orderEvents).values({ orderId: o.id, status: 'confirmed', note: `${note || 'Payment received'}${warn}` })
-    changed = true
-  })
-  if (changed) {
-    const full = await loadOrder(orderId)
-    await sendOrderEmail('confirmation', full).catch((e) => console.error('[email]', e.message))
   }
-  return changed
+  await Order.updateOne({ _id: orderId }, { $push: { events: event('confirmed', `${note || 'Payment received'}${warn}`) } })
+  const full = await loadOrder(orderId)
+  await sendOrderEmail('confirmation', full).catch((e) => console.error('[email]', e.message))
+  return true
 }
 
 export async function notePayment(orderId, note, { failed = false } = {}) {
-  const o = await db.query.orders.findFirst({ where: eq(orders.id, orderId) })
-  if (!o || o.status !== 'pending_payment') return
-  if (failed) await db.update(orders).set({ paymentStatus: 'failed' }).where(eq(orders.id, o.id))
-  await db.insert(orderEvents).values({ orderId: o.id, status: 'pending_payment', note })
+  await Order.updateOne(
+    { _id: orderId, status: 'pending_payment' },
+    { ...(failed && { paymentStatus: 'failed' }), $push: { events: event('pending_payment', note) } },
+  )
 }
 
 // Refund through the gateway that took the payment. amount in minor units (defaults to the remaining balance).
 export async function refundOrder(orderId, { amount, reason = 'Refund' } = {}) {
-  const o = await db.query.orders.findFirst({ where: eq(orders.id, orderId) })
+  const o = await Order.findById(String(orderId)).lean()
   if (!o) throw new HttpError(404, 'Order not found')
   if (o.paymentStatus !== 'paid') throw new HttpError(409, 'Only paid orders can be refunded')
   const remaining = o.total - o.refundedAmount
@@ -134,16 +129,20 @@ export async function refundOrder(orderId, { amount, reason = 'Refund' } = {}) {
   if (value <= 0) throw new HttpError(409, 'Nothing left to refund')
 
   let ref = 'manual'
-  if (o.gateway === 'razorpay') ref = (await razorpay.refund(o.paymentRef, value, { orderId: o.id, reason })).id
-  else if (o.gateway === 'stripe') ref = (await stripe().refunds.create({ payment_intent: o.paymentRef, amount: value, metadata: { orderId: o.id } })).id
+  if (o.gateway === 'razorpay') ref = (await razorpay.refund(o.paymentRef, value, { orderId: o._id, reason })).id
+  else if (o.gateway === 'stripe') ref = (await stripe().refunds.create({ payment_intent: o.paymentRef, amount: value, metadata: { orderId: o._id } })).id
   else if (o.gateway === 'cod') throw new HttpError(409, 'Cash on Delivery refunds are paid out manually (bank transfer / UPI). Record them in the order notes.')
 
   const refunded = o.refundedAmount + value
-  await db.transaction(async (tx) => {
-    await tx.update(orders).set({ refundedAmount: refunded, ...(refunded >= o.total && { paymentStatus: 'refunded' }) }).where(eq(orders.id, o.id))
-    await tx.insert(orderEvents).values({ orderId: o.id, status: o.status, note: `${reason}: ${(value / 100).toFixed(2)} ${o.currency} refunded (${ref})` })
-  })
-  const full = await loadOrder(o.id)
+  await Order.updateOne(
+    { _id: o._id },
+    {
+      $inc: { refundedAmount: value },
+      ...(refunded >= o.total && { paymentStatus: 'refunded' }),
+      $push: { events: event(o.status, `${reason}: ${(value / 100).toFixed(2)} ${o.currency} refunded (${ref})`) },
+    },
+  )
+  const full = await loadOrder(o._id)
   await sendOrderEmail('refund', full, { amount: value / 100 }).catch((e) => console.error('[email]', e.message))
   return full
 }
@@ -165,7 +164,7 @@ async function gatewaySaysPaid(o) {
       if (s.status === 'open') await stripe().checkout.sessions.expire(s.id)
     }
   } catch (e) {
-    console.error('[expire] gateway check failed for', o.id, e.message)
+    console.error('[expire] gateway check failed for', o._id, e.message)
     return 'unknown'
   }
   return null
@@ -174,19 +173,19 @@ async function gatewaySaysPaid(o) {
 // Cancels unpaid orders after PENDING_ORDER_MINUTES and returns their stock. Runs every few minutes.
 export async function expirePendingOrders() {
   const cutoff = new Date(Date.now() - config.pendingOrderMinutes * 60_000)
-  const stale = await db.select().from(orders).where(and(eq(orders.status, 'pending_payment'), lt(orders.createdAt, cutoff)))
+  const stale = await Order.find({ status: 'pending_payment', createdAt: { $lt: cutoff } }).lean()
   for (const o of stale) {
     const paid = config.paymentsMode === 'live' ? await gatewaySaysPaid(o) : null
     if (paid === 'unknown') continue // try again next run
     if (paid) {
-      await markPaid(o.id, { ...paid, note: 'Payment confirmed (late)' })
+      await markPaid(o._id, { ...paid, note: 'Payment confirmed (late)' })
       continue
     }
-    await db.transaction(async (tx) => {
-      await restock(tx, o.id)
-      await tx.update(orders).set({ status: 'cancelled', paymentStatus: 'failed' }).where(eq(orders.id, o.id))
-      await tx.insert(orderEvents).values({ orderId: o.id, status: 'cancelled', note: 'Payment not completed — order expired and stock released' })
-    })
+    const cancelled = await Order.findOneAndUpdate(
+      { _id: o._id, status: 'pending_payment' },
+      { status: 'cancelled', paymentStatus: 'failed', $push: { events: event('cancelled', 'Payment not completed — order expired and stock released') } },
+    ).lean()
+    if (cancelled) await restock(cancelled)
   }
   if (stale.length) console.log(`[expire] processed ${stale.length} unpaid order(s)`)
 }

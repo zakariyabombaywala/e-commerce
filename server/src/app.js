@@ -8,6 +8,9 @@ import { config, gatewayStatus } from './config.js'
 import { loadUser } from './lib/auth.js'
 import { HttpError } from './lib/http.js'
 import { renderPage, robots, sitemap } from './lib/seo.js'
+import { serveImage } from './lib/images.js'
+import { timingSafeEqual } from 'node:crypto'
+import mongoose from 'mongoose'
 import authRoutes from './routes/auth.js'
 import catalogRoutes from './routes/catalog.js'
 import orderRoutes from './routes/orders.js'
@@ -52,14 +55,27 @@ app.use(express.json({ limit: '1mb' }))
 app.use(cookieParser())
 
 // Uploaded product images
-app.use('/uploads', express.static(config.uploadDir, { maxAge: '30d', immutable: true }))
+// Uploaded product images (stored in MongoDB GridFS)
+app.get('/uploads/:file', serveImage)
 
-const apiLimiter = rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false })
-const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many attempts, please try again in a few minutes.' } })
-const payLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many payment attempts. Please wait a minute.' } })
+// Real visitor IP for rate limiting. Behind the Cloudflare Pages proxy every request would otherwise
+// share Cloudflare's IP; the proxy proves itself with PROXY_SECRET and passes the visitor's IP.
+const secretOk = (h) => !!config.proxySecret && !!h && h.length === config.proxySecret.length && timingSafeEqual(Buffer.from(h), Buffer.from(config.proxySecret))
+app.use((req, _res, next) => {
+  req.clientIp = secretOk(req.get('x-proxy-secret')) && req.get('x-client-ip') ? req.get('x-client-ip') : req.ip
+  next()
+})
+const keyGenerator = (req) => req.clientIp
+
+const apiLimiter = rateLimit({ windowMs: 60_000, limit: 300, keyGenerator, standardHeaders: 'draft-8', legacyHeaders: false })
+const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, keyGenerator, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many attempts, please try again in a few minutes.' } })
+const payLimiter = rateLimit({ windowMs: 60_000, limit: 30, keyGenerator, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'Too many payment attempts. Please wait a minute.' } })
 
 app.use('/api', apiLimiter, loadUser)
-app.get('/api/health', (_req, res) => res.json({ ok: true, env: config.env, demo: config.demo, payments: gatewayStatus() }))
+// 503 when the database is down, so Render's health check (and uptime monitors) notice
+app.get('/api/health', (_req, res) =>
+  res.status(mongoose.connection.readyState === 1 ? 200 : 503).json({ ok: mongoose.connection.readyState === 1, env: config.env, demo: config.demo, db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected', payments: gatewayStatus() }),
+)
 app.use('/api/auth', authLimiter, authRoutes)
 app.use('/api', catalogRoutes)
 app.use('/api/orders', orderRoutes)

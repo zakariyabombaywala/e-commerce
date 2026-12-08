@@ -1,15 +1,16 @@
-# Render Blueprint — free public demo (Dashboard → New → Blueprint → pick this repo).
-# One web service serves the storefront, admin panel and API. The free plan has no persistent
-# disk, so demo data is re-seeded on every start (DEMO_MODE=true). Not for a real store.
+# Render Blueprint — the Express API (free plan). Dashboard → New → Blueprint → pick this repo.
+# Storefront: Cloudflare Pages (client/). Database: MongoDB Atlas free M0 cluster.
+# See README → "Free deploy: Cloudflare Pages + Render + MongoDB Atlas".
 services:
   - type: web
-    name: vestra-store
+    name: vestra-api
     runtime: node
     plan: free
     region: singapore # change to oregon / frankfurt / virginia if most visitors are elsewhere
     branch: main
-    buildCommand: npm ci --prefix client --include=dev && npm run build --prefix client && npm ci --prefix server --omit=dev
-    startCommand: npm run start:demo --prefix server
+    rootDir: server
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -18,14 +19,18 @@ services:
       - key: NODE_ENV
         value: production
       - key: DEMO_MODE
-        value: "true"
-      - key: SERVE_CLIENT
-        value: "true"
+        value: "true" # public portfolio demo: one-click logins, data refreshes every 3 hours
       - key: PAYMENTS_MODE
-        value: live # uses Razorpay test mode when the keys below are set, otherwise simulated payments
+        value: live # Razorpay test mode when the keys below are set, otherwise simulated payments
       - key: JWT_SECRET
         generateValue: true
-      # Optional: paste your Razorpay TEST keys in the Render dashboard (never commit them)
+      # ── You paste these in the Render dashboard (never commit them) ──
+      - key: MONGODB_URI # MongoDB Atlas → Connect → Drivers → mongodb+srv://…
+        sync: false
+      - key: CLIENT_URL # your Cloudflare Pages URL, e.g. https://vestra.pages.dev
+        sync: false
+      - key: PROXY_SECRET # any long random text; set the SAME value in Cloudflare Pages
+        sync: false
       - key: RAZORPAY_KEY_ID
         sync: false
       - key: RAZORPAY_KEY_SECRET

@@ -1,9 +1,7 @@
 // GST tax invoice (India) / export invoice (international) as a PDF.
 // ⚠️ Tax rules here are a sensible default — have your CA confirm rates, HSN codes and wording before launch.
 import PDFDocument from 'pdfkit'
-import { eq, inArray, sql } from 'drizzle-orm'
-import { db } from '../db/index.js'
-import { counters, orderItems, orders, products } from '../db/schema.js'
+import { Counter, Order, Product } from '../db/models.js'
 import { business, gst } from '../config.js'
 import { HttpError } from './http.js'
 
@@ -15,26 +13,20 @@ const financialYear = (d) => {
   return d.getMonth() >= 3 ? `${y}-${y + 1}` : `${y - 1}-${y}`
 }
 
-// Assigns the next consecutive invoice number (max 16 chars as required by GST rules)
+// Assigns the next consecutive invoice number (max 16 chars as required by GST rules).
+// The counter is incremented atomically, and only an order without a number can receive one.
 export async function ensureInvoiceNumber(orderId) {
-  const o = await db.query.orders.findFirst({ where: eq(orders.id, orderId) })
+  const o = await Order.findById(String(orderId)).lean()
   if (!o) throw new HttpError(404, 'Order not found')
   if (o.invoiceNumber) return o
   const eligible = o.paymentStatus === 'paid' || o.paymentStatus === 'refunded' || (o.paymentMethod === 'cod' && FINAL.includes(o.status))
   if (!eligible) throw new HttpError(409, o.paymentMethod === 'cod' ? 'The invoice is issued when a Cash on Delivery order ships.' : 'The invoice is available once payment is received.')
 
-  const issued = o.paidAt || new Date()
-  const fy = financialYear(issued)
-  return db.transaction(async (tx) => {
-    const [{ value }] = await tx
-      .insert(counters)
-      .values({ key: `invoice:${fy}`, value: 1 })
-      .onConflictDoUpdate({ target: counters.key, set: { value: sql`${counters.value} + 1` } })
-      .returning({ value: counters.value })
-    const invoiceNumber = `VST/${fy}/${String(value).padStart(5, '0')}`
-    const [row] = await tx.update(orders).set({ invoiceNumber }).where(eq(orders.id, o.id)).returning()
-    return row
-  })
+  const fy = financialYear(o.paidAt || new Date())
+  const { value } = await Counter.findOneAndUpdate({ _id: `invoice:${fy}` }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after' }).lean()
+  const invoiceNumber = `VST/${fy}/${String(value).padStart(5, '0')}`
+  const updated = await Order.findOneAndUpdate({ _id: o._id, invoiceNumber: { $exists: false } }, { invoiceNumber }, { returnDocument: 'after' }).lean()
+  return updated || Order.findById(o._id).lean() // another request numbered it first
 }
 
 const rateFor = (subcategory, perPiece) => gst.otherRates[subcategory] ?? (perPiece <= gst.textileThreshold ? gst.textileLow : gst.textileHigh)
@@ -48,7 +40,7 @@ export function gstBreakdown(o, items, productInfo, intraState) {
     const disc = idx === items.length - 1 ? remaining : Math.round((o.discount * gross) / (o.subtotal || 1))
     remaining -= disc
     const net = gross - disc
-    const info = productInfo[it.productId] || {}
+    const info = productInfo[String(it.productId)] || {}
     const rate = export_ ? 0 : rateFor(info.subcategory, net / it.qty)
     const taxable = Math.round((net * 100) / (100 + rate))
     return { description: `${it.name} (${it.color}, ${it.size})`, hsn: info.hsn || gst.hsnBySubcategory[info.subcategory] || gst.defaultHsn, qty: it.qty, rate, taxable, tax: net - taxable, total: net }
@@ -66,10 +58,10 @@ export function gstBreakdown(o, items, productInfo, intraState) {
 
 export async function buildInvoicePdf(orderId) {
   const o = await ensureInvoiceNumber(orderId)
-  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id))
+  const items = o.items
   const ids = items.map((i) => i.productId).filter(Boolean)
-  const prods = ids.length ? await db.select({ id: products.id, subcategory: products.subcategory, hsn: products.hsn }).from(products).where(inArray(products.id, ids)) : []
-  const info = Object.fromEntries(prods.map((p) => [p.id, p]))
+  const prods = ids.length ? await Product.find({ _id: { $in: ids } }, { subcategory: 1, hsn: 1 }).lean() : []
+  const info = Object.fromEntries(prods.map((p) => [String(p._id), p]))
   const a = o.shippingAddress
   const intraState = a.country === 'India' && a.state?.trim().toLowerCase() === business.state.toLowerCase()
   const g = gstBreakdown(o, items, info, intraState)
@@ -90,7 +82,7 @@ export async function buildInvoicePdf(orderId) {
   const meta = [
     ['Invoice no.', o.invoiceNumber],
     ['Invoice date', new Date(o.paidAt || o.updatedAt).toLocaleDateString('en-GB')],
-    ['Order no.', `#${o.id}`],
+    ['Order no.', `#${o._id}`],
     ['Order date', new Date(o.createdAt).toLocaleDateString('en-GB')],
     ['Place of supply', g.export ? a.country : a.state],
   ]

@@ -1,59 +1,51 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import multer from 'multer'
-import { extname } from 'node:path'
-import { mkdirSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { and, asc, count, desc, eq, inArray, like, ne, notInArray, or, sql } from 'drizzle-orm'
-import { db } from '../../db/index.js'
-import { categories, coupons, orderItems, productImages, products, reviews, variants } from '../../db/schema.js'
-import { hydrateProducts } from '../../lib/serialize.js'
+import { Category, Coupon, Order, Product, Review, toId } from '../../db/models.js'
+import { hydrateProducts, withId } from '../../lib/serialize.js'
 import { blockInDemo } from '../../lib/auth.js'
-import { badRequest, conflict, notFound, validate } from '../../lib/http.js'
+import { badRequest, conflict, escapeRegex, notFound, validate } from '../../lib/http.js'
 import { toMinor } from '../../lib/pricing.js'
+import { saveImage } from '../../lib/images.js'
 import { config } from '../../config.js'
 
 const r = Router()
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
+const mustId = (v, what = 'Item') => toId(v) || (() => { throw notFound(`${what} not found`) })()
 
-/* ───────────── Image uploads ───────────── */
-mkdirSync(config.uploadDir, { recursive: true })
-const ALLOWED = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/avif': '.avif' }
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: config.uploadDir,
-    // Random file names — never trust the uploaded name
-    filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomBytes(6).toString('hex')}${ALLOWED[file.mimetype] || extname(file.originalname)}`),
-  }),
-  limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 10 },
-  fileFilter: (_req, file, cb) => cb(ALLOWED[file.mimetype] ? null : badRequest('Only JPG, PNG, WebP or AVIF images are allowed'), !!ALLOWED[file.mimetype]),
-})
+/* ───────────── Image uploads (stored in MongoDB GridFS) ───────────── */
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 10 } })
 
 // Uploads are off in the public demo (anyone can sign in as admin); paste image URLs instead
-r.post('/uploads', blockInDemo('Image uploads are disabled in the public demo — paste an image URL instead.'), upload.array('images', 10), (req, res) => {
-  res.status(201).json({ urls: (req.files || []).map((f) => `/uploads/${f.filename}`) })
+r.post('/uploads', blockInDemo('Image uploads are disabled in the public demo — paste an image URL instead.'), upload.array('images', 10), async (req, res) => {
+  const urls = []
+  for (const f of req.files || []) urls.push(await saveImage(f.buffer, f.originalname))
+  res.status(201).json({ urls })
 })
 
 /* ───────────── Products ───────────── */
 r.get('/products', async (req, res) => {
-  const where = []
+  const filter = {}
   if (req.query.q) {
-    const t = `%${String(req.query.q).trim()}%`
-    where.push(or(like(products.name, t), like(products.slug, t), inArray(products.id, db.select({ id: variants.productId }).from(variants).where(like(variants.sku, t)))))
+    const re = new RegExp(escapeRegex(String(req.query.q).trim()), 'i')
+    filter.$or = [{ name: re }, { slug: re }, { 'variants.sku': re }]
   }
-  if (req.query.category) where.push(eq(products.categoryId, String(req.query.category)))
-  if (req.query.status === 'active') where.push(eq(products.isActive, true))
-  if (req.query.status === 'draft') where.push(eq(products.isActive, false))
-  const rows = await db.select().from(products).where(and(...where)).orderBy(desc(products.updatedAt))
+  if (req.query.category && toId(req.query.category)) filter.category = toId(req.query.category)
+  if (req.query.status === 'active') filter.isActive = true
+  if (req.query.status === 'draft') filter.isActive = false
+  const rows = await Product.find(filter).sort({ updatedAt: -1 }).populate('category').lean()
   res.json(await hydrateProducts(rows, { admin: true }))
 })
 
-r.get('/products/:id', async (req, res) => {
-  const row = await db.query.products.findFirst({ where: eq(products.id, req.params.id) })
+const loadAdminProduct = async (id) => {
+  const row = await Product.findById(mustId(id, 'Product')).populate('category').lean()
   if (!row) throw notFound('Product not found')
   const [p] = await hydrateProducts([row], { admin: true })
-  res.json(p)
-})
+  return p
+}
+
+r.get('/products/:id', async (req, res) => res.json(await loadAdminProduct(req.params.id)))
 
 const money = z.coerce.number().min(0).max(10_000_000)
 const productSchema = z.object({
@@ -85,81 +77,69 @@ const productSchema = z.object({
     .max(200),
 })
 
-async function saveProduct(id, body) {
+async function productValues(id, body) {
   const slug = slugify(body.slug || body.name)
-  const clash = await db.query.products.findFirst({ where: id ? and(eq(products.slug, slug), ne(products.id, id)) : eq(products.slug, slug) })
-  if (clash) throw conflict(`Another product already uses the URL "${slug}"`)
+  if (await Product.exists({ slug, ...(id && { _id: { $ne: id } }) })) throw conflict(`Another product already uses the URL "${slug}"`)
+  if (!toId(body.categoryId) || !(await Category.exists({ _id: toId(body.categoryId) }))) throw badRequest('Please check the highlighted fields', { categoryId: 'Choose a category' })
   const combos = new Set(body.variants.map((v) => `${v.size}|${v.color}`))
   if (combos.size !== body.variants.length) throw badRequest('Each size + colour combination must be unique')
-
-  const values = {
+  const prefix = slug.split('-').map((w) => w[0]).join('').toUpperCase()
+  return {
     slug,
     name: body.name,
-    categoryId: body.categoryId,
+    category: toId(body.categoryId),
     subcategory: body.subcategory,
     description: body.description,
     details: body.details,
     care: body.care,
-    hsn: body.hsn || null,
+    hsn: body.hsn || '',
     priceInr: toMinor(body.price.INR),
     priceUsd: toMinor(body.price.USD),
     compareInr: toMinor(body.compareAt?.INR) || null,
     compareUsd: toMinor(body.compareAt?.USD) || null,
     tags: body.tags,
     isActive: body.isActive,
+    images: body.images, // ordered list; first is the main photo
+    // Existing variants keep their _id (orders reference it); removed ones simply disappear
+    variants: body.variants.map((v) => ({
+      ...(toId(v.id) && { _id: toId(v.id) }),
+      size: v.size,
+      color: v.color,
+      colorHex: v.colorHex,
+      stock: v.stock,
+      sku: v.sku || `${prefix}-${v.color.replace(/\s/g, '').slice(0, 3).toUpperCase()}-${v.size.replace(/\s/g, '')}-${randomBytes(2).toString('hex')}`,
+    })),
   }
-
-  return db.transaction(async (tx) => {
-    let pid = id
-    if (id) await tx.update(products).set(values).where(eq(products.id, id))
-    else [{ id: pid }] = await tx.insert(products).values(values).returning({ id: products.id })
-
-    // Images: replace with the submitted ordered list
-    await tx.delete(productImages).where(eq(productImages.productId, pid))
-    if (body.images.length) await tx.insert(productImages).values(body.images.map((url, i) => ({ productId: pid, url, sortOrder: i })))
-
-    // Variants: update existing, insert new, remove the ones that were deleted in the form
-    const keepIds = body.variants.filter((v) => v.id).map((v) => v.id)
-    await tx.delete(variants).where(and(eq(variants.productId, pid), keepIds.length ? notInArray(variants.id, keepIds) : undefined))
-    for (const [i, v] of body.variants.entries()) {
-      const sku = v.sku || `${slug.split('-').map((w) => w[0]).join('').toUpperCase()}-${v.color.replace(/\s/g, '').slice(0, 3).toUpperCase()}-${v.size.replace(/\s/g, '')}-${randomBytes(2).toString('hex')}`
-      const data = { size: v.size, color: v.color, colorHex: v.colorHex, stock: v.stock, sku, sortOrder: i }
-      if (v.id) await tx.update(variants).set(data).where(and(eq(variants.id, v.id), eq(variants.productId, pid)))
-      else await tx.insert(variants).values({ ...data, productId: pid })
-    }
-    return pid
-  })
 }
 
 r.post('/products', validate(productSchema), async (req, res) => {
-  const id = await saveProduct(null, req.body)
-  const [p] = await hydrateProducts([await db.query.products.findFirst({ where: eq(products.id, id) })], { admin: true })
-  res.status(201).json(p)
+  const doc = await Product.create(await productValues(null, req.body))
+  res.status(201).json(await loadAdminProduct(doc._id))
 })
 
 r.put('/products/:id', validate(productSchema), async (req, res) => {
-  if (!(await db.query.products.findFirst({ where: eq(products.id, req.params.id) }))) throw notFound('Product not found')
-  await saveProduct(req.params.id, req.body)
-  const [p] = await hydrateProducts([await db.query.products.findFirst({ where: eq(products.id, req.params.id) })], { admin: true })
-  res.json(p)
+  const id = mustId(req.params.id, 'Product')
+  if (!(await Product.exists({ _id: id }))) throw notFound('Product not found')
+  await Product.updateOne({ _id: id }, await productValues(id, req.body), { runValidators: true })
+  res.json(await loadAdminProduct(id))
 })
 
 // Products that have been ordered are archived (hidden) instead of deleted, to keep order history intact.
 r.delete('/products/:id', async (req, res) => {
-  const [{ n }] = await db.select({ n: count() }).from(orderItems).where(eq(orderItems.productId, req.params.id))
-  if (n > 0) {
-    await db.update(products).set({ isActive: false }).where(eq(products.id, req.params.id))
+  const id = mustId(req.params.id, 'Product')
+  if (await Order.exists({ 'items.productId': id })) {
+    await Product.updateOne({ _id: id }, { isActive: false })
     return res.json({ archived: true, message: 'This product has orders, so it was hidden from the store instead of deleted.' })
   }
-  await db.delete(products).where(eq(products.id, req.params.id))
+  await Product.deleteOne({ _id: id })
   res.json({ deleted: true })
 })
 
 /* ───────────── Categories ───────────── */
 r.get('/categories', async (_req, res) => {
-  const cats = await db.select().from(categories).orderBy(asc(categories.sortOrder))
-  const counts = await db.select({ categoryId: products.categoryId, n: count() }).from(products).groupBy(products.categoryId)
-  res.json(cats.map((c) => ({ ...c, productCount: counts.find((x) => x.categoryId === c.id)?.n || 0 })))
+  const [cats, counts] = await Promise.all([Category.find().sort({ sortOrder: 1 }).lean(), Product.aggregate([{ $group: { _id: '$category', n: { $sum: 1 } } }])])
+  const byCat = Object.fromEntries(counts.map((c) => [String(c._id), c.n]))
+  res.json(cats.map((c) => ({ ...withId(c), productCount: byCat[String(c._id)] || 0 })))
 })
 
 const categorySchema = z.object({
@@ -172,23 +152,25 @@ const categorySchema = z.object({
 
 r.post('/categories', validate(categorySchema), async (req, res) => {
   const slug = slugify(req.body.slug || req.body.name)
-  if (await db.query.categories.findFirst({ where: eq(categories.slug, slug) })) throw conflict('A category with this URL already exists')
-  const [c] = await db.insert(categories).values({ ...req.body, slug }).returning()
-  res.status(201).json(c)
+  if (await Category.exists({ slug })) throw conflict('A category with this URL already exists')
+  const c = await Category.create({ ...req.body, slug })
+  res.status(201).json(withId(c.toObject()))
 })
 
 r.put('/categories/:id', validate(categorySchema), async (req, res) => {
+  const id = mustId(req.params.id, 'Category')
   const slug = slugify(req.body.slug || req.body.name)
-  if (await db.query.categories.findFirst({ where: and(eq(categories.slug, slug), ne(categories.id, req.params.id)) })) throw conflict('A category with this URL already exists')
-  const [c] = await db.update(categories).set({ ...req.body, slug }).where(eq(categories.id, req.params.id)).returning()
+  if (await Category.exists({ slug, _id: { $ne: id } })) throw conflict('A category with this URL already exists')
+  const c = await Category.findByIdAndUpdate(id, { ...req.body, slug }, { returnDocument: 'after' }).lean()
   if (!c) throw notFound('Category not found')
-  res.json(c)
+  res.json(withId(c))
 })
 
 r.delete('/categories/:id', async (req, res) => {
-  const [{ n }] = await db.select({ n: count() }).from(products).where(eq(products.categoryId, req.params.id))
+  const id = mustId(req.params.id, 'Category')
+  const n = await Product.countDocuments({ category: id })
   if (n > 0) throw conflict(`Move or delete the ${n} product(s) in this category first`)
-  await db.delete(categories).where(eq(categories.id, req.params.id))
+  await Category.deleteOne({ _id: id })
   res.json({ ok: true })
 })
 
@@ -204,63 +186,63 @@ const couponSchema = z.object({
   isActive: z.boolean().default(true),
 })
 
-r.get('/coupons', async (_req, res) => res.json(await db.select().from(coupons).orderBy(desc(coupons.createdAt))))
+r.get('/coupons', async (_req, res) => res.json((await Coupon.find().sort({ createdAt: -1 }).lean()).map(withId)))
 
 r.post('/coupons', validate(couponSchema), async (req, res) => {
-  if (await db.query.coupons.findFirst({ where: eq(coupons.code, req.body.code) })) throw conflict('That code already exists')
-  const [c] = await db.insert(coupons).values(req.body).returning()
-  res.status(201).json(c)
+  if (await Coupon.exists({ code: req.body.code })) throw conflict('That code already exists')
+  const c = await Coupon.create(req.body)
+  res.status(201).json(withId(c.toObject()))
 })
 
 r.put('/coupons/:id', validate(couponSchema), async (req, res) => {
-  if (await db.query.coupons.findFirst({ where: and(eq(coupons.code, req.body.code), ne(coupons.id, req.params.id)) })) throw conflict('That code already exists')
-  const [c] = await db.update(coupons).set(req.body).where(eq(coupons.id, req.params.id)).returning()
+  const id = mustId(req.params.id, 'Coupon')
+  if (await Coupon.exists({ code: req.body.code, _id: { $ne: id } })) throw conflict('That code already exists')
+  const c = await Coupon.findByIdAndUpdate(id, { maxUses: null, expiresAt: null, ...req.body }, { returnDocument: 'after' }).lean()
   if (!c) throw notFound('Coupon not found')
-  res.json(c)
+  res.json(withId(c))
 })
 
 r.delete('/coupons/:id', async (req, res) => {
-  await db.delete(coupons).where(eq(coupons.id, req.params.id))
+  await Coupon.deleteOne({ _id: mustId(req.params.id, 'Coupon') })
   res.json({ ok: true })
 })
 
 /* ───────────── Reviews moderation ───────────── */
 r.get('/reviews', async (req, res) => {
   const status = ['pending', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : null
-  const rows = await db
-    .select({ review: reviews, productName: products.name, productSlug: products.slug })
-    .from(reviews)
-    .leftJoin(products, eq(products.id, reviews.productId))
-    .where(status ? eq(reviews.status, status) : undefined)
-    .orderBy(desc(reviews.createdAt))
-    .limit(200)
-  res.json(rows.map((x) => ({ ...x.review, productName: x.productName, productSlug: x.productSlug })))
+  const rows = await Review.find(status ? { status } : {}).sort({ createdAt: -1 }).limit(200).populate('product', 'name slug').lean()
+  res.json(rows.map((x) => ({ ...withId(x), product: undefined, productId: x.product?._id && String(x.product._id), productName: x.product?.name, productSlug: x.product?.slug })))
 })
 
 r.patch('/reviews/:id', validate(z.object({ status: z.enum(['pending', 'approved', 'rejected']).optional(), featured: z.boolean().optional() })), async (req, res) => {
-  const rev = await db.query.reviews.findFirst({ where: eq(reviews.id, req.params.id) })
+  const rev = await Review.findById(mustId(req.params.id, 'Review')).lean()
   if (!rev) throw notFound('Review not found')
-  await db.transaction(async (tx) => {
-    // Keep the product's average rating in step when a review is approved / un-approved
-    if (rev.productId && req.body.status && req.body.status !== rev.status) {
-      const delta = req.body.status === 'approved' ? 1 : rev.status === 'approved' ? -1 : 0
-      if (delta) {
-        await tx
-          .update(products)
-          .set({
-            rating: sql`round(case when ${products.reviewCount} + ${delta} <= 0 then 0 else (${products.rating} * ${products.reviewCount} + ${delta * rev.rating}) * 1.0 / (${products.reviewCount} + ${delta}) end, 1)`,
-            reviewCount: sql`max(0, ${products.reviewCount} + ${delta})`,
-          })
-          .where(eq(products.id, rev.productId))
-      }
+  // Keep the product's average rating in step when a review is approved / un-approved
+  if (rev.product && req.body.status && req.body.status !== rev.status) {
+    const delta = req.body.status === 'approved' ? 1 : rev.status === 'approved' ? -1 : 0
+    if (delta) {
+      await Product.updateOne({ _id: rev.product }, [
+        {
+          $set: {
+            rating: {
+              $cond: [
+                { $lte: [{ $add: ['$reviewCount', delta] }, 0] },
+                0,
+                { $round: [{ $divide: [{ $add: [{ $multiply: ['$rating', '$reviewCount'] }, delta * rev.rating] }, { $add: ['$reviewCount', delta] }] }, 1] },
+              ],
+            },
+            reviewCount: { $max: [0, { $add: ['$reviewCount', delta] }] },
+          },
+        },
+      ], { updatePipeline: true })
     }
-    await tx.update(reviews).set(req.body).where(eq(reviews.id, rev.id))
-  })
+  }
+  await Review.updateOne({ _id: rev._id }, req.body)
   res.json({ ok: true })
 })
 
 r.delete('/reviews/:id', async (req, res) => {
-  await db.delete(reviews).where(eq(reviews.id, req.params.id))
+  await Review.deleteOne({ _id: mustId(req.params.id, 'Review') })
   res.json({ ok: true })
 })
 

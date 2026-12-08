@@ -1,6 +1,7 @@
-# One container: Express API + built storefront (SERVE_CLIENT=true).
+# One container: Express API + built storefront (SERVE_CLIENT=true) — for a VPS / Railway / Fly.io.
+# (The free setup in the README uses Cloudflare Pages + Render instead and doesn't need this file.)
 # Build:  docker build -t vestra .
-# Run:    docker run -p 4000:4000 --env-file server/.env.production -v vestra-data:/app/server/data -v vestra-uploads:/app/server/uploads vestra
+# Run:    docker run -p 4000:4000 --env-file server/.env.production vestra      (needs MONGODB_URI)
 
 FROM node:24-alpine AS client
 WORKDIR /app/client
@@ -16,9 +17,8 @@ COPY server/package*.json ./
 RUN npm ci --omit=dev
 COPY server/ ./
 COPY --from=client /app/client/dist /app/client/dist
-RUN mkdir -p data uploads && chown -R node:node /app
+RUN chown -R node:node /app
 USER node
 EXPOSE 4000
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://localhost:4000/api/health || exit 1
-# Apply any pending database migrations, then start
-CMD ["sh", "-c", "node src/db/migrate.js && node src/index.js"]
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://localhost:${PORT}/api/health || exit 1
+CMD ["node", "src/index.js"]

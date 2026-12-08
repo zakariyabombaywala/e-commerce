@@ -1,11 +1,10 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
-import { and, asc, desc, eq, ne } from 'drizzle-orm'
-import { db } from '../db/index.js'
-import { addresses, users } from '../db/schema.js'
+import { User, toId } from '../db/models.js'
 import { blockInDemo, clearSession, publicUser, requireAuth } from '../lib/auth.js'
 import { badRequest, conflict, notFound, validate, zEmail, zPassword } from '../lib/http.js'
+import { serializeAddress } from '../lib/serialize.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -23,18 +22,17 @@ r.patch(
     }),
   ),
   async (req, res) => {
-    if (req.body.email !== req.user.email) {
-      const taken = await db.query.users.findFirst({ where: and(eq(users.email, req.body.email), ne(users.id, req.user.id)) })
-      if (taken) throw conflict('That email is already used by another account')
+    if (req.body.email !== req.user.email && (await User.exists({ email: req.body.email, _id: { $ne: req.user._id } }))) {
+      throw conflict('That email is already used by another account')
     }
-    const [u] = await db.update(users).set(req.body).where(eq(users.id, req.user.id)).returning()
+    const u = await User.findByIdAndUpdate(req.user._id, req.body, { returnDocument: 'after' }).lean()
     res.json({ user: publicUser(u) })
   },
 )
 
 r.post('/password', blockInDemo('Password changes are disabled for the shared demo accounts.'), validate(z.object({ currentPassword: z.string().min(1), newPassword: zPassword })), async (req, res) => {
   if (!(await bcrypt.compare(req.body.currentPassword, req.user.passwordHash))) throw badRequest('Current password is incorrect', { currentPassword: 'Incorrect password' })
-  await db.update(users).set({ passwordHash: await bcrypt.hash(req.body.newPassword, 12) }).where(eq(users.id, req.user.id))
+  await User.updateOne({ _id: req.user._id }, { passwordHash: await bcrypt.hash(req.body.newPassword, 12) })
   res.json({ ok: true })
 })
 
@@ -42,7 +40,9 @@ r.post('/password', blockInDemo('Password changes are disabled for the shared de
 r.post('/delete', blockInDemo('The shared demo accounts cannot be deleted.'), validate(z.object({ password: z.string().min(1) })), async (req, res) => {
   if (req.user.role === 'admin') throw badRequest('Admin accounts cannot be deleted here')
   if (!(await bcrypt.compare(req.body.password, req.user.passwordHash))) throw badRequest('Password is incorrect', { password: 'Incorrect password' })
-  await db.delete(users).where(eq(users.id, req.user.id))
+  const { Order } = await import('../db/models.js')
+  await Order.updateMany({ user: req.user._id }, { user: null })
+  await User.deleteOne({ _id: req.user._id })
   clearSession(res)
   res.json({ ok: true })
 })
@@ -60,30 +60,42 @@ const addressSchema = z.object({
   isDefault: z.boolean().optional(),
 })
 
-const listAddresses = (userId) => db.select().from(addresses).where(eq(addresses.userId, userId)).orderBy(desc(addresses.isDefault), asc(addresses.createdAt))
+// Addresses are stored inside the user document; default first, then oldest first
+async function listAddresses(userId) {
+  const u = await User.findById(userId, { addresses: 1 }).lean()
+  return (u?.addresses || [])
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || new Date(a.createdAt) - new Date(b.createdAt))
+    .map(serializeAddress)
+}
 
-r.get('/addresses', async (req, res) => res.json(await listAddresses(req.user.id)))
+r.get('/addresses', async (req, res) => res.json(await listAddresses(req.user._id)))
 
 r.post('/addresses', validate(addressSchema), async (req, res) => {
-  const existing = await listAddresses(req.user.id)
-  if (existing.length >= 10) throw badRequest('You can save up to 10 addresses')
-  const isDefault = req.body.isDefault || existing.length === 0
-  if (isDefault) await db.update(addresses).set({ isDefault: false }).where(eq(addresses.userId, req.user.id))
-  await db.insert(addresses).values({ ...req.body, isDefault, userId: req.user.id })
-  res.status(201).json(await listAddresses(req.user.id))
+  const count = (await User.findById(req.user._id, { addresses: 1 }).lean()).addresses.length
+  if (count >= 10) throw badRequest('You can save up to 10 addresses')
+  const isDefault = req.body.isDefault || count === 0
+  if (isDefault) await User.updateOne({ _id: req.user._id }, { $set: { 'addresses.$[].isDefault': false } })
+  await User.updateOne({ _id: req.user._id }, { $push: { addresses: { ...req.body, isDefault } } })
+  res.status(201).json(await listAddresses(req.user._id))
 })
 
-r.put('/addresses/:id', validate(addressSchema.partial()), async (req, res) => {
-  const own = and(eq(addresses.id, req.params.id), eq(addresses.userId, req.user.id))
-  if (!(await db.query.addresses.findFirst({ where: own }))) throw notFound('Address not found')
-  if (req.body.isDefault) await db.update(addresses).set({ isDefault: false }).where(eq(addresses.userId, req.user.id))
-  await db.update(addresses).set(req.body).where(own)
-  res.json(await listAddresses(req.user.id))
+// Partial update: only fields actually sent are changed (schema defaults must not overwrite existing values)
+const rememberKeys = (req, _res, next) => ((req.sentKeys = Object.keys(req.body || {})), next())
+
+r.put('/addresses/:id', rememberKeys, validate(addressSchema.partial()), async (req, res) => {
+  const addrId = toId(req.params.id)
+  if (!addrId || !(await User.exists({ _id: req.user._id, 'addresses._id': addrId }))) throw notFound('Address not found')
+  const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => req.sentKeys.includes(k)))
+  if (patch.isDefault) await User.updateOne({ _id: req.user._id }, { $set: { 'addresses.$[].isDefault': false } })
+  const set = Object.fromEntries(Object.entries(patch).map(([k, v]) => [`addresses.$.${k}`, v]))
+  if (Object.keys(set).length) await User.updateOne({ _id: req.user._id, 'addresses._id': addrId }, { $set: set })
+  res.json(await listAddresses(req.user._id))
 })
 
 r.delete('/addresses/:id', async (req, res) => {
-  await db.delete(addresses).where(and(eq(addresses.id, req.params.id), eq(addresses.userId, req.user.id)))
-  res.json(await listAddresses(req.user.id))
+  const addrId = toId(req.params.id)
+  if (addrId) await User.updateOne({ _id: req.user._id }, { $pull: { addresses: { _id: addrId } } })
+  res.json(await listAddresses(req.user._id))
 })
 
 export default r

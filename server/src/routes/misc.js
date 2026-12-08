@@ -1,7 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { db } from '../db/index.js'
-import { messages, subscribers } from '../db/schema.js'
+import { Message, Subscriber } from '../db/models.js'
 import { validate, zEmail } from '../lib/http.js'
 import { findValidCoupon } from '../lib/orders.js'
 
@@ -13,7 +12,7 @@ r.post('/coupons/validate', validate(z.object({ code: z.string().trim().min(1).m
 })
 
 r.post('/newsletter', validate(z.object({ email: zEmail })), async (req, res) => {
-  await db.insert(subscribers).values({ email: req.body.email }).onConflictDoNothing()
+  await Subscriber.updateOne({ email: req.body.email }, { $setOnInsert: { email: req.body.email } }, { upsert: true })
   res.json({ ok: true })
 })
 
@@ -30,7 +29,7 @@ r.post(
   ),
   async (req, res) => {
     const { order, ...rest } = req.body
-    await db.insert(messages).values({ ...rest, orderRef: order || null })
+    await Message.create({ ...rest, orderRef: order || null })
     res.status(201).json({ ok: true })
   },
 )

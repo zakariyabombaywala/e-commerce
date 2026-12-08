@@ -1,0 +1,12 @@
+# Cloudflare Pages response headers (security + caching for the storefront)
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://checkout.razorpay.com https://www.googletagmanager.com; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.google-analytics.com https://www.googletagmanager.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; form-action 'self' https://checkout.stripe.com https://api.razorpay.com; base-uri 'self'; object-src 'none'; frame-ancestors 'self'
+
+# Vite's hashed build files never change → cache for a year
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

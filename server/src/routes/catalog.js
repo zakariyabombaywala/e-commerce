@@ -1,86 +1,92 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { and, asc, count, desc, eq, inArray, like, lte, ne, or, sql } from 'drizzle-orm'
-import { db } from '../db/index.js'
-import { categories, orderItems, orders, products, reviews, variants } from '../db/schema.js'
+import { Category, Order, Product, Review, toId } from '../db/models.js'
 import { hydrateProducts, sizeRank } from '../lib/serialize.js'
-import { notFound, requireAuthError, validate } from '../lib/http.js'
+import { escapeRegex, notFound, requireAuthError, validate } from '../lib/http.js'
 
 const r = Router()
-const arr = (v) => (v == null || v === '' ? [] : Array.isArray(v) ? v : [v])
-const hasTag = (tag) => sql`exists (select 1 from json_each(${products.tags}) where value = ${tag})`
+const arr = (v) => (v == null || v === '' ? [] : Array.isArray(v) ? v.map(String) : [String(v)])
 
 r.get('/categories', async (_req, res) => {
-  const cats = await db.select().from(categories).orderBy(asc(categories.sortOrder))
-  const subs = await db.selectDistinct({ categoryId: products.categoryId, subcategory: products.subcategory }).from(products).where(eq(products.isActive, true))
-  res.json(cats.map((c) => ({ ...c, subcategories: subs.filter((s) => s.categoryId === c.id).map((s) => s.subcategory) })))
+  const [cats, subs] = await Promise.all([
+    Category.find().sort({ sortOrder: 1 }).lean(),
+    Product.aggregate([{ $match: { isActive: true } }, { $group: { _id: '$category', subs: { $addToSet: '$subcategory' } } }]),
+  ])
+  const subsByCat = Object.fromEntries(subs.map((s) => [String(s._id), s.subs.sort()]))
+  res.json(cats.map((c) => ({ id: String(c._id), slug: c.slug, name: c.name, blurb: c.blurb, image: c.image, sortOrder: c.sortOrder, subcategories: subsByCat[String(c._id)] || [] })))
 })
 
 // Product listing with filters, search, sort and pagination
 r.get('/products', async (req, res) => {
   const q = req.query
   const currency = q.currency === 'USD' ? 'USD' : 'INR'
-  const priceCol = currency === 'USD' ? products.priceUsd : products.priceInr
-  const where = [eq(products.isActive, true)]
+  const priceField = currency === 'USD' ? 'priceUsd' : 'priceInr'
+  const match = { isActive: true }
 
   if (q.category) {
-    const cat = await db.query.categories.findFirst({ where: eq(categories.slug, String(q.category)) })
+    const cat = await Category.findOne({ slug: String(q.category) }).lean()
     if (!cat) return res.json({ items: [], total: 0 })
-    where.push(eq(products.categoryId, cat.id))
+    match.category = cat._id
   }
-  if (q.sub) where.push(eq(products.subcategory, String(q.sub)))
-  if (q.tag) where.push(hasTag(String(q.tag)))
+  if (q.sub) match.subcategory = String(q.sub)
+  if (q.tag) match.tags = String(q.tag)
   if (q.q) {
-    const term = `%${String(q.q).trim().slice(0, 60)}%`
-    where.push(or(like(products.name, term), like(products.subcategory, term), like(products.description, term)))
+    const re = new RegExp(escapeRegex(String(q.q).trim().slice(0, 60)), 'i')
+    match.$or = [{ name: re }, { subcategory: re }, { description: re }]
   }
-  if (q.ids) where.push(inArray(products.id, arr(q.ids).flatMap((s) => String(s).split(','))))
-  if (q.exclude) where.push(ne(products.id, String(q.exclude)))
+  if (q.ids) match._id = { $in: arr(q.ids).flatMap((s) => s.split(',')).map(toId).filter(Boolean) }
+  if (q.exclude && toId(q.exclude)) match._id = { ...(match._id || {}), $ne: toId(q.exclude) }
   const sizes = arr(q.size)
   const colors = arr(q.color)
-  if (sizes.length) where.push(inArray(products.id, db.select({ id: variants.productId }).from(variants).where(inArray(variants.size, sizes))))
-  if (colors.length) where.push(inArray(products.id, db.select({ id: variants.productId }).from(variants).where(inArray(variants.color, colors))))
-  if (Number(q.max) > 0) where.push(lte(priceCol, Math.round(Number(q.max) * 100)))
+  if (sizes.length) match['variants.size'] = { $in: sizes }
+  if (colors.length) match['variants.color'] = { $in: colors }
+  if (Number(q.max) > 0) match[priceField] = { $lte: Math.round(Number(q.max) * 100) }
 
-  const orderBy = {
-    featured: [asc(products.createdAt)],
-    newest: [desc(hasTag('new')), desc(products.createdAt)],
-    'price-asc': [asc(priceCol)],
-    'price-desc': [desc(priceCol)],
-    rating: [desc(products.rating)],
-  }[q.sort] || [asc(products.createdAt)]
+  const sort = {
+    featured: { createdAt: 1, _id: 1 },
+    newest: { _isNew: -1, createdAt: -1, _id: -1 },
+    'price-asc': { [priceField]: 1, _id: 1 },
+    'price-desc': { [priceField]: -1, _id: 1 },
+    rating: { rating: -1, _id: 1 },
+  }[q.sort] || { createdAt: 1, _id: 1 }
 
   const limit = Math.min(Number(q.limit) || 48, 100)
   const page = Math.max(Number(q.page) || 1, 1)
-  const cond = and(...where)
-  const [rows, [{ total }]] = await Promise.all([
-    db.select().from(products).where(cond).orderBy(...orderBy).limit(limit).offset((page - 1) * limit),
-    db.select({ total: count() }).from(products).where(cond),
+  const [result] = await Product.aggregate([
+    { $match: match },
+    { $addFields: { _isNew: { $in: ['new', '$tags'] } } },
+    { $sort: sort },
+    {
+      $facet: {
+        items: [{ $skip: (page - 1) * limit }, { $limit: limit }, { $lookup: { from: 'categories', localField: 'category', foreignField: '_id', as: 'category' } }, { $set: { category: { $first: '$category' } } }],
+        total: [{ $count: 'n' }],
+      },
+    },
   ])
-  res.json({ items: await hydrateProducts(rows), total, page, limit })
+  res.json({ items: await hydrateProducts(result.items), total: result.total[0]?.n || 0, page, limit })
 })
 
 // Filter options for a category (sizes, colours, sub-categories, max price)
 r.get('/products/facets', async (req, res) => {
-  const where = [eq(products.isActive, true)]
+  const match = { isActive: true }
   if (req.query.category) {
-    const cat = await db.query.categories.findFirst({ where: eq(categories.slug, String(req.query.category)) })
-    if (cat) where.push(eq(products.categoryId, cat.id))
+    const cat = await Category.findOne({ slug: String(req.query.category) }).lean()
+    if (cat) match.category = cat._id
   }
-  const ps = await db.select({ id: products.id, sub: products.subcategory, inr: products.priceInr, usd: products.priceUsd }).from(products).where(and(...where))
-  const vs = ps.length ? await db.select({ size: variants.size, color: variants.color, hex: variants.colorHex }).from(variants).where(inArray(variants.productId, ps.map((p) => p.id))) : []
+  const ps = await Product.find(match, { subcategory: 1, priceInr: 1, priceUsd: 1, variants: 1 }).lean()
+  const vs = ps.flatMap((p) => p.variants)
   res.json({
-    subcategories: [...new Set(ps.map((p) => p.sub))],
+    subcategories: [...new Set(ps.map((p) => p.subcategory))],
     sizes: [...new Set(vs.map((v) => v.size))].sort((a, b) => sizeRank(a) - sizeRank(b)),
-    colors: [...new Map(vs.map((v) => [v.color, { name: v.color, hex: v.hex }])).values()],
-    maxPrice: { INR: Math.max(0, ...ps.map((p) => p.inr)) / 100, USD: Math.max(0, ...ps.map((p) => p.usd)) / 100 },
+    colors: [...new Map(vs.map((v) => [v.color, { name: v.color, hex: v.colorHex }])).values()],
+    maxPrice: { INR: Math.max(0, ...ps.map((p) => p.priceInr)) / 100, USD: Math.max(0, ...ps.map((p) => p.priceUsd)) / 100 },
   })
 })
 
 async function findActive(slug) {
-  const row = await db.query.products.findFirst({ where: and(eq(products.slug, slug), eq(products.isActive, true)) })
-  if (!row) throw notFound('Product not found')
-  return row
+  const p = await Product.findOne({ slug: String(slug), isActive: true }).populate('category').lean()
+  if (!p) throw notFound('Product not found')
+  return p
 }
 
 r.get('/products/:slug', async (req, res) => {
@@ -90,23 +96,13 @@ r.get('/products/:slug', async (req, res) => {
 
 r.get('/products/:slug/related', async (req, res) => {
   const p = await findActive(req.params.slug)
-  const rows = await db
-    .select()
-    .from(products)
-    .where(and(eq(products.categoryId, p.categoryId), ne(products.id, p.id), eq(products.isActive, true)))
-    .orderBy(desc(products.rating))
-    .limit(4)
+  const rows = await Product.find({ category: p.category._id, _id: { $ne: p._id }, isActive: true }).sort({ rating: -1 }).limit(4).populate('category').lean()
   res.json(await hydrateProducts(rows))
 })
 
 r.get('/products/:slug/reviews', async (req, res) => {
   const p = await findActive(req.params.slug)
-  const list = await db
-    .select()
-    .from(reviews)
-    .where(and(eq(reviews.productId, p.id), eq(reviews.status, 'approved')))
-    .orderBy(desc(reviews.createdAt))
-    .limit(20)
+  const list = await Review.find({ product: p._id, status: 'approved' }).sort({ createdAt: -1 }).limit(20).lean()
   res.json(list.map(publicReview))
 })
 
@@ -117,19 +113,14 @@ r.post(
     if (!req.user) throw requireAuthError()
     const p = await findActive(req.params.slug)
     // "Verified buyer" if this user has a delivered order containing the product
-    const [bought] = await db
-      .select({ id: orderItems.id })
-      .from(orderItems)
-      .innerJoin(orders, eq(orders.id, orderItems.orderId))
-      .where(and(eq(orders.userId, req.user.id), eq(orderItems.productId, p.id), eq(orders.status, 'delivered')))
-      .limit(1)
-    await db.insert(reviews).values({ ...req.body, productId: p.id, userId: req.user.id, name: shortName(req.user.name), verified: !!bought, status: 'pending' })
+    const bought = await Order.exists({ user: req.user._id, status: 'delivered', 'items.productId': p._id })
+    await Review.create({ ...req.body, product: p._id, user: req.user._id, name: shortName(req.user.name), verified: !!bought, status: 'pending' })
     res.status(201).json({ ok: true, message: 'Thanks! Your review will appear once approved.' })
   },
 )
 
 r.get('/reviews/featured', async (_req, res) => {
-  const list = await db.select().from(reviews).where(and(eq(reviews.featured, true), eq(reviews.status, 'approved'))).orderBy(desc(reviews.createdAt)).limit(4)
+  const list = await Review.find({ featured: true, status: 'approved' }).sort({ createdAt: -1 }).limit(4).lean()
   res.json(list.map(publicReview))
 })
 
@@ -138,7 +129,7 @@ const shortName = (n) => {
   return last ? `${first} ${last[0]}.` : first
 }
 const publicReview = (r) => ({
-  id: r.id,
+  id: String(r._id),
   name: r.name,
   location: r.location,
   rating: r.rating,
